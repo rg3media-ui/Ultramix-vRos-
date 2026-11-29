@@ -829,6 +829,25 @@ struct TimelinePanel: View {
                 .disabled(separated || separating)
             Button("Delete Stems") { library.deleteStems(clip.trackID) }
                 .disabled(!separated && !separating)
+            Divider()
+            // A stem preset on the clip's intro or outro (StemPresets.swift):
+            // the clip is picked first, as the inspector's buttons work on
+            // the selection.
+            ForEach(ClipSide.allCases, id: \.self) { side in
+                Menu(side == .intro ? "Stem Mix on Intro" : "Stem Mix on Outro") {
+                    ForEach(StemPresetLength.allCases) { length in
+                        Menu("\(length.beats) Beats") {
+                            ForEach(StemPreset.allCases) { preset in
+                                Button(preset.title) {
+                                    session.selection = [clip.id]
+                                    session.applyStemPreset(preset, side: side, beats: length.beats)
+                                }
+                            }
+                        }
+                    }
+                }
+                .disabled(clip.locked)
+            }
         }
     }
 

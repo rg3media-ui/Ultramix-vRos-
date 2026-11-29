@@ -22,6 +22,9 @@ struct ClipInspector: View {
     @AppStorage(LoudnessTarget.enabledKey) private var targetEnabled = false
     @AppStorage(LoudnessTarget.lufsKey) private var targetLUFS = LoudnessTarget.defaultLUFS
     private var target: Double? { targetEnabled ? LoudnessTarget.clamped(targetLUFS) : nil }
+    /// The stem preset and its length chosen last, for the Stem Mix buttons.
+    @AppStorage(StemPreset.storageKey) private var stemPresetName = StemPreset.vocals.rawValue
+    @AppStorage(StemPresetLength.storageKey) private var stemPresetBeats = StemPresetLength.beats16.rawValue
 
     var body: some View {
         // A picked transition bar lets go of the clips, so it comes first.
@@ -77,6 +80,9 @@ struct ClipInspector: View {
             }
             Section("Transition") {
                 transition(clip)
+            }
+            Section("Stem Mix") {
+                stemMix(clip)
             }
             Section {
                 Toggle("Loop", isOn: Binding(get: { clip.looping },
@@ -240,6 +246,52 @@ struct ClipInspector: View {
         .help("\(session.transitionStyle.title) over this clip's overlaps with clips on other lanes (⇧⌘X)")
     }
 
+    /// A stem preset for the clip's intro or outro: which stems play, for
+    /// how many beats, and the two buttons that put it there. What is there
+    /// now is read back from the stems' own volume points, and the record's
+    /// intro and outro as its loudness shows them are given beside it, as a
+    /// guide to the length.
+    @ViewBuilder
+    private func stemMix(_ clip: Clip) -> some View {
+        let preset = StemPreset(rawValue: stemPresetName) ?? .vocals
+        let beats = StemPresetLength(rawValue: stemPresetBeats)?.beats ?? StemPresetLength.beats16.beats
+        Picker("Play", selection: $stemPresetName) {
+            ForEach(StemPreset.allCases) { Text($0.title).tag($0.rawValue) }
+        }
+        .help("Which stems play across the stretch; the others are silent and come in, or go out, on the beat")
+        Picker("Beats", selection: $stemPresetBeats) {
+            ForEach(StemPresetLength.allCases) { Text($0.title).tag($0.rawValue) }
+        }
+        .pickerStyle(.segmented)
+        .help("How many beats of the intro or outro the stem mix covers")
+        HStack(spacing: 8) {
+            Button("On Intro") { session.applyStemPreset(preset, side: .intro, beats: beats) }
+                .frame(maxWidth: .infinity)
+                .help("\(preset.title) for the first \(beats) beats of this clip, from its first bar line that sounds")
+            Button("On Outro") { session.applyStemPreset(preset, side: .outro, beats: beats) }
+                .frame(maxWidth: .infinity)
+                .help("\(preset.title) for the last \(beats) beats of this clip, up to its last bar line that sounds")
+        }
+        .disabled(clip.locked)
+        let intro = session.document.stemPreset(on: clip, side: .intro)
+        let outro = session.document.stemPreset(on: clip, side: .outro)
+        LabeledContent("Now") {
+            Text("Intro: \(Self.presetLabel(intro)) · Outro: \(Self.presetLabel(outro))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .help("The stem mix on this clip's intro and outro, as its stem rows have it. Open the lane's stem rows (the arrow beside M and S) to see and reshape it.")
+        if let structure = session.structures(clip.trackID) {
+            LabeledContent("Detected") {
+                Text("Intro \(structure.introBeats) · Outro \(structure.outroBeats) beats")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .help("The record's intro and outro as its loudness shows them - what Smart Mix goes by. 0 means it starts, or ends, at full level.")
+        }
+    }
+
     /// While the song is being separated, how far that has got, and a
     /// spinner while its stems are decoded or shifted - the clip plays the
     /// whole song until they are there.
@@ -304,6 +356,16 @@ struct ClipInspector: View {
     }
 
     // MARK: - Labels
+
+    /// A preset's name for the Now line: "Full" with nothing on the stems,
+    /// "Custom" when the points there are not a preset's.
+    static func presetLabel(_ preset: StemPreset?) -> String {
+        switch preset {
+        case .full?: "Full"
+        case let preset?: preset.title
+        case nil: "Custom"
+        }
+    }
 
     /// "+15 ct", or "0 ct" in tune.
     static func fineLabel(_ cents: Int) -> String {

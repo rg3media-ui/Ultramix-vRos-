@@ -147,6 +147,20 @@ unless you ask it to.
   right-click › Separate Stems - with Demucs v4 as a Core ML model, a few
   seconds a song, once, and the stems are kept in the working directory. A
   bounce separates what it needs first.
+- **Smart Mix** — in the library's right-click and Return menus: adds a
+  track at the end with a beatmix whose length and place come from the two
+  records themselves. Each record's intro and outro are read from its
+  loudness, a bar at a time; the beatmix is the longest of 8, 16, 32 and 64
+  beats that fits in both, and ends where the outgoing record's outro does,
+  before the last bars of a fade. A reading of loudness, not of the
+  arrangement - the result is an ordinary beatmix to move or replace.
+- **Stem Mix presets** — in the clip inspector and a clip's right-click
+  menu: Vocals Only, Vocals + Drums, Drums Only, Drums + Bass, Instrumental,
+  No Bass or No Drums over the first or last 8, 16 or 32 beats of a clip.
+  The other stems are silent across the stretch and come in, or go out, on
+  the beat. A preset is ordinary volume automation in the clip's stem rows,
+  so it shows there, can be reshaped by hand, and is replaced by the next
+  one; Full Song takes it away. The song is separated if it never was.
 - **Transition bars** — every transition and beatmix gets a bar in a strip
   under the ruler, like a cycle range in a DAW. Drag its ends or the whole bar
   and the transition is written again there; right-click for another style;

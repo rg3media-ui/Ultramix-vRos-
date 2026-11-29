@@ -657,6 +657,9 @@ struct LibraryPanel: View {
         // Flat rather than a submenu: these are the items used most while
         // building a mix. The plain add is reached by double-click and by
         // dragging onto a lane.
+        Button("Smart Mix") { session.addTracksSmart(ordered(ids)) }
+            .disabled(ids.isEmpty)
+            .help("Add at the end with a beatmix as long as this track's intro and the last record's outro allow, ending where that outro does")
         ForEach(BeatmixLength.allCases) { length in
             Button(length.title) { session.addTracks(ordered(ids), beatmix: length) }
                 .disabled(ids.isEmpty)
@@ -1072,6 +1075,7 @@ struct AddModeMenu: View {
     var body: some View {
         Menu {
             item(.plain)
+            item(.smart)
             item(.end(.noTransition))
             Divider()
             ForEach(BeatmixLength.allCases.filter { $0 != .noTransition }) { item(.end($0)) }

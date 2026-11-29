@@ -442,6 +442,47 @@ final class MixSession {
         }
     }
 
+    /// A track's intro and outro as its loudness shows them, for the model
+    /// - `StructureLookup`. Worked out when asked for: a pass over the
+    /// profile's bars, a few hundred numbers.
+    var structures: StructureLookup {
+        let library = library
+        return { id in
+            guard let profile = library.loudness[id], let grid = library.grid(for: id) else { return nil }
+            return TrackStructure.analyse(hops: profile.hops, grid: grid)
+        }
+    }
+
+    /// Adds tracks one after another at the end of the mix, each with a
+    /// Smart Mix into it: the beatmix as long as the incoming record's intro
+    /// and the outgoing record's outro allow, ending where that outro does
+    /// (MixStructure.swift). One undo step for all of them; if one cannot be
+    /// placed, none is. The toolbar's length is left as it is.
+    func addTracksSmart(_ trackIDs: [UUID]) {
+        guard !trackIDs.isEmpty else { return }
+        guard trackIDs.allSatisfy({ library.grid(for: $0) != nil }) else {
+            message = trackIDs.count == 1
+                ? "That track has no beatgrid yet - wait for its analysis to finish."
+                : "Not every one of these tracks has a beatgrid yet - wait for their analysis to finish."
+            return
+        }
+        let library = library
+        let structures = structures
+        var added: [UUID] = []
+        perform { document in
+            added = []
+            for id in trackIDs {
+                guard let grid = library.grid(for: id) else { continue }
+                added.append(try document.addClipSmart(trackID: id, grid: grid, structures: structures,
+                                                       grids: grids))
+            }
+        }
+        if !added.isEmpty, document.clips.contains(where: { $0.id == added[0] }) {
+            selection = Set(added)
+            tool = .clips
+        }
+    }
+
     /// A track's cue points, for the model - `CueLookup`.
     var cues: CueLookup { { [library] in library.cuePoints(for: $0) } }
 
@@ -506,6 +547,8 @@ final class MixSession {
         switch mode {
         case .plain:
             trackIDs.forEach { addTrack($0) }
+        case .smart:
+            addTracksSmart(trackIDs)
         case .end(let length):
             addTracks(trackIDs, beatmix: length, remember: false)
         case .playhead(let length):
@@ -683,6 +726,26 @@ final class MixSession {
     func toggleStemSolo(_ lane: Int, _ stem: Stem) {
         perform { $0.lanes[lane].soloStems.formSymmetricDifference([stem]) }
         separateForStemSwitches()
+    }
+
+    /// Puts a stem preset on the intro or outro of the selected clips,
+    /// `beats` long (StemPresets.swift). One undo step. The preset is stem
+    /// automation, so the songs are separated if they never were, and the
+    /// clips' lanes are opened to their stem rows, where it shows.
+    func applyStemPreset(_ preset: StemPreset, side: ClipSide, beats: Int) {
+        let ids = selection
+        guard !ids.isEmpty else { return }
+        perform { document in
+            for id in ids {
+                try document.applyStemPreset(id, preset: preset, side: side, beats: beats, grids: grids)
+            }
+        }
+        separateForStemSwitches()
+        guard preset != .full else { return }
+        let lanes = Set(document.clips.filter { ids.contains($0.id) && $0.parts.hasAutomation }.map(\.lane))
+        let part = selectedPart
+        for lane in lanes where !expandedLanes.contains(lane) { setLaneExpanded(lane, true) }
+        selectedPart = part
     }
 
     /// The songs the stem switches now need apart and that never were: a

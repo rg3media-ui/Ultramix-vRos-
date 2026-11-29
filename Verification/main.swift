@@ -3179,12 +3179,12 @@ section("loop from a marked region: whole beats, repeats, and where it lands") {
 }
 section("library add mode: every mode stored and read back, Add by default") {
     let all = LibraryAddMode.allCases
-    check(all.count == 17 && all.first == .plain && all[1] == .end(.noTransition) && all[6] == .end(.beats64)
+    check(all.count == 18 && all.first == .plain && all[1] == .end(.noTransition) && all[6] == .end(.beats64)
           && all[7] == .playhead(.beats4) && all[11] == .playhead(.beats64) && all[12] == .cue(.beats4)
-          && all.last == .cue(.beats64), "menu order: \(all.map(\.rawValue))")
+          && all[16] == .cue(.beats64) && all.last == .smart, "menu order: \(all.map(\.rawValue))")
     check(!all.contains(.playhead(.noTransition)) && !all.contains(.cue(.noTransition)),
           "no hard cut at the playhead or at a cue")
-    check(all.allSatisfy { LibraryAddMode(rawValue: $0.rawValue) == $0 } && Set(all.map(\.rawValue)).count == 17,
+    check(all.allSatisfy { LibraryAddMode(rawValue: $0.rawValue) == $0 } && Set(all.map(\.rawValue)).count == 18,
           "each mode reads back as itself")
     check(LibraryAddMode(rawValue: "playhead-0") == nil && LibraryAddMode(rawValue: "end-12") == nil
           && LibraryAddMode(rawValue: "cue-0") == nil && LibraryAddMode(rawValue: "") == nil,
@@ -6008,6 +6008,148 @@ section("crates: the file round-trips and refuses a newer format") {
     check((try? Crates(data: data)) == crates, "read back as written")
     let newer = String(data: data, encoding: .utf8)!.replacingOccurrences(of: "\"formatVersion\" : 1", with: "\"formatVersion\" : 99")
     check((try? Crates(data: Data(newer.utf8))) == nil, "a newer format is not read as an older one")
+}
+
+// MARK: - Smart Mix and stem presets
+
+/// A loudness profile's hops for a record at 120 BPM with bar one at 0 - a
+/// bar is 2 s, 20 hops - given each bar's level in dB.
+func structureHops(_ bars: [Double]) -> [Float] {
+    bars.flatMap { level in [Float](repeating: Float(pow(10, level / 10)), count: 20) }
+}
+
+section("structure: intro and outro read from the loudness of the bars") {
+    func grid(_ bars: Int) -> SourceGrid { SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: Double(bars) * 2) }
+    // 8 bars of intro 8 dB down, 40 full, 16 of outro 6 dB down.
+    let shaped = [Double](repeating: -28, count: 8) + [Double](repeating: -20, count: 40)
+        + [Double](repeating: -26, count: 16)
+    let s = TrackStructure.analyse(hops: structureHops(shaped), grid: grid(64))
+    check(s?.introBeats == 32, "an 8-bar intro is 32 beats: \(String(describing: s))")
+    check(s?.outroStartBeat == 192 && s?.outroEndBeat == 256 && s?.outroBeats == 64,
+          "the outro runs from the last full bar to the end: \(String(describing: s))")
+
+    let flat = TrackStructure.analyse(hops: structureHops([Double](repeating: -20, count: 64)), grid: grid(64))
+    check(flat?.introBeats == 0 && flat?.outroStartBeat == nil && flat?.outroBeats == 0,
+          "a record at full level throughout has neither: \(String(describing: flat))")
+
+    // The fade's last four bars are too quiet to mix against.
+    let fading = [Double](repeating: -20, count: 48) + [Double](repeating: -26, count: 8)
+        + [Double](repeating: -45, count: 4)
+    let f = TrackStructure.analyse(hops: structureHops(fading), grid: grid(60))
+    check(f?.outroStartBeat == 192 && f?.outroEndBeat == 224, "a fade's tail is left out: \(String(describing: f))")
+
+    // One loud fill in the intro is not its end.
+    var fill = shaped
+    fill[4] = -20
+    check(TrackStructure.analyse(hops: structureHops(fill), grid: grid(64))?.introBeats == 32,
+          "a single loud bar does not end the intro")
+
+    check(TrackStructure.analyse(hops: structureHops([Double](repeating: -20, count: 8)), grid: grid(8)) == nil,
+          "too short a record has no structure")
+    check(TrackStructure.analyse(hops: [], grid: grid(64)) == nil
+          && TrackStructure.analyse(hops: structureHops(shaped), grid: SourceGrid(bpm: 0, firstBeatSeconds: 0, durationSeconds: 128)) == nil,
+          "no loudness or no tempo: nothing, and no crash")
+}
+
+section("smart mix: the longest beatmix that fits intro and outro") {
+    check(BeatmixLength.smart(intro: 32, outro: 64) == .beats32, "the shorter side decides")
+    check(BeatmixLength.smart(intro: 64, outro: 128) == .beats64, "never longer than 64")
+    check(BeatmixLength.smart(intro: 24, outro: 64) == .beats16, "24 beats of intro take a Beatmix 16")
+    check(BeatmixLength.smart(intro: 0, outro: 0) == .beats16, "neither known: 16")
+    check(BeatmixLength.smart(intro: 0, outro: 64) == .beats16, "no intro: 16 at most")
+    check(BeatmixLength.smart(intro: 8, outro: 64) == .beats8, "a short intro: 8")
+}
+
+section("smart mix: placed on the outro, where it still sounds") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 60 bars, 240 beats
+    let grids: GridLookup = { _ in grid }
+    // A: outro from beat 192 to 224, then a tail too quiet to mix. B: 32 beats of intro.
+    let structures: StructureLookup = { id in
+        id == a ? TrackStructure(introBeats: 0, outroStartBeat: 192, outroEndBeat: 224)
+                : TrackStructure(introBeats: 32)
+    }
+    var mix = MixDocument()
+    _ = try! mix.addClip(trackID: a, grid: grid, grids: grids)
+    let first = mix.clips[0]
+    let smart = mix.smartBeatmix(trackID: b, grid: grid, structures: structures, grids: grids)
+    check(smart?.length == .beats32 && smart?.endingAt == first.anchorBeat + 224,
+          "32 beats, ending where the outro does: \(String(describing: smart))")
+    let id = try! mix.addClipSmart(trackID: b, grid: grid, structures: structures, grids: grids)
+    let added = mix.clips.first { $0.id == id }!
+    check(added.anchorBeat == first.anchorBeat + 192, "bar one on the start of the outro: \(added.anchorBeat)")
+    check(added.lane != first.lane && added.automation.volume.count == 3
+          && added.automation.transitions.first?.end == 32, "an ordinary beatmix, with its bar")
+    let out = mix.clips[0].automation.volume
+    check(out.last?.beat == 224 && out.last?.value == Automation.silenceDB, "the outgoing record is cut there")
+
+    // Nothing known about either record: a Beatmix 16 on the last bar line, as before.
+    var plain = MixDocument(), reference = MixDocument()
+    _ = try! plain.addClip(trackID: a, grid: grid, grids: grids)
+    reference = plain
+    let smartID = try! plain.addClipSmart(trackID: b, grid: grid, structures: { _ in nil }, grids: grids)
+    let plainID = try! reference.addClip(trackID: b, grid: grid, beatmix: .beats16, grids: grids)
+    check(plain.clips.first { $0.id == smartID }?.anchorBeat == reference.clips.first { $0.id == plainID }?.anchorBeat,
+          "without a structure it is a Beatmix 16")
+
+    var empty = MixDocument()
+    let only = try! empty.addClipSmart(trackID: b, grid: grid, structures: structures, grids: grids)
+    check(empty.clips.count == 1 && empty.clips[0].id == only && empty.clips[0].automation.isEmpty,
+          "the first track of a mix goes in as it always does")
+}
+
+section("stem presets: an intro and an outro, replaced and cleared") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats, no pre-roll
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, grids: grids)
+    let silent = Automation.silenceDB, rest = AutomationKind.volume.restValue
+    func volume(_ stem: Stem) -> [AutomationNode] { mix.clips[0].parts[stem].automation.volume }
+
+    try! mix.applyStemPreset(id, preset: .vocals, side: .intro, beats: 16, grids: grids)
+    check(volume(.vocals).isEmpty, "the vocals play")
+    check(volume(.drums) == [AutomationNode(beat: 0, value: silent), AutomationNode(beat: 16, value: silent),
+                             AutomationNode(beat: 16, value: rest)], "the drums come in on beat 16: \(volume(.drums))")
+    check(mix.clips[0].parts.playsStems && mix.clips[0].automation.isEmpty, "stem automation only")
+    check(mix.stemPreset(on: mix.clips[0], side: .intro) == .vocals && mix.stemPreset(on: mix.clips[0], side: .outro) == .full,
+          "read back as the preset it is")
+    let drums = AutomationCurve(kind: .volume, automation: mix.clips[0].parts[.drums].automation)
+    check(drums.value(at: 8) == silent && drums.value(at: 15.99) == silent && drums.value(at: 16.01) == rest
+          && drums.value(at: 100) == rest, "silent for 16 beats, then as it is")
+
+    try! mix.applyStemPreset(id, preset: .vocalsDrums, side: .intro, beats: 32, grids: grids)
+    check(volume(.drums).isEmpty && volume(.vocals).isEmpty && volume(.bass).count == 3 && volume(.bass)[2].beat == 32,
+          "another preset and length replaces the first")
+
+    try! mix.applyStemPreset(id, preset: .drumsBass, side: .outro, beats: 32, grids: grids)
+    check(volume(.vocals) == [AutomationNode(beat: 208, value: rest), AutomationNode(beat: 208, value: silent)],
+          "the vocals go 32 beats before the end: \(volume(.vocals))")
+    check(volume(.bass).count == 3 && volume(.drums).isEmpty, "the intro's preset stays")
+    check(volume(.other).count == 5, "left out of both: five points")
+    try! mix.applyStemPreset(id, preset: .drums, side: .outro, beats: 8, grids: grids)
+    check(volume(.vocals).last?.beat == 232 && volume(.vocals).count == 2 && volume(.bass).count == 5,
+          "a shorter one replaces the longer, never both")
+
+    try! mix.applyStemPreset(id, preset: .full, side: .intro, beats: 32, grids: grids)
+    try! mix.applyStemPreset(id, preset: .full, side: .outro, beats: 8, grids: grids)
+    check(mix.clips[0].parts.isNeutral, "Full Song on both ends leaves the clip as it was")
+
+    // After a beatmix has cut the clip, the outro is counted back from the cut.
+    let next = UUID()
+    _ = try! mix.addClip(trackID: next, grid: grid, beatmix: .beats16, grids: grids, endingAt: mix.clips[0].anchorBeat + 200)
+    try! mix.applyStemPreset(id, preset: .vocals, side: .outro, beats: 16, grids: grids)
+    check(volume(.drums).first?.beat == 184, "16 beats back from where the beatmix cuts: \(volume(.drums))")
+
+    mix.setLocked(id, true)
+    let before = mix
+    check((try? mix.applyStemPreset(id, preset: .drums, side: .intro, beats: 8, grids: grids)) == nil && mix == before,
+          "a locked clip keeps its automation")
+    var short = MixDocument()
+    let tiny = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 8)  // 16 beats
+    let shortID = try! short.addClip(trackID: track, grid: tiny, grids: { _ in tiny })
+    check((try? short.applyStemPreset(shortID, preset: .drums, side: .intro, beats: 32, grids: { _ in tiny })) == nil,
+          "no room on a clip shorter than the preset")
 }
 
 // MARK: - Summary

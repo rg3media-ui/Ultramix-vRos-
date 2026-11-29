@@ -77,6 +77,9 @@ nonisolated enum BeatmixLength: Int, CaseIterable, Identifiable, Sendable {
 /// kept per Mac. Dragging onto a lane stays the plain add where it lands.
 nonisolated enum LibraryAddMode: Hashable, CaseIterable, Sendable {
     case plain
+    /// At the end, with the length and the place worked out from the two
+    /// records' own intro and outro (MixStructure.swift).
+    case smart
     case end(BeatmixLength)
     /// Never with No Transition - a hard cut is not what goes in there.
     case playhead(BeatmixLength)
@@ -88,10 +91,12 @@ nonisolated enum LibraryAddMode: Hashable, CaseIterable, Sendable {
         + BeatmixLength.allCases.map { .end($0) }
         + BeatmixLength.allCases.filter { $0 != .noTransition }.map { .playhead($0) }
         + BeatmixLength.allCases.filter { $0 != .noTransition }.map { .cue($0) }
+        + [.smart]
 
     var title: String {
         switch self {
         case .plain: "Add"
+        case .smart: "Smart Mix"
         case .end(let length): length.title
         case .playhead(let length): "At Playhead: \(length.title)"
         case .cue(let length): "At Cue: \(length.title)"
@@ -102,6 +107,7 @@ nonisolated enum LibraryAddMode: Hashable, CaseIterable, Sendable {
     var shortTitle: String {
         switch self {
         case .plain: "Add"
+        case .smart: "Smart Mix"
         case .end(.noTransition): "At End · Cut"
         case .end(let length): "At End · Mix \(length.beats)"
         case .playhead(let length): "At Playhead · Mix \(length.beats)"
@@ -112,6 +118,7 @@ nonisolated enum LibraryAddMode: Hashable, CaseIterable, Sendable {
     var rawValue: String {
         switch self {
         case .plain: "plain"
+        case .smart: "smart"
         case .end(let length): "end-\(length.beats)"
         case .playhead(let length): "playhead-\(length.beats)"
         case .cue(let length): "cue-\(length.beats)"
@@ -151,8 +158,13 @@ nonisolated extension MixDocument {
     ///   out of it (`ClipDraft.loop`). A loop is placed by its first sample
     ///   instead of by the record's bar one; everything else about the
     ///   beatmix is the same.
+    /// - Parameter endingAt: the timeline beat the beatmix ends on, when it
+    ///   is to end before the last bar line of the outgoing record - a Smart
+    ///   Mix ends where that record's outro stops being loud enough to mix
+    ///   (MixStructure.swift). Never later than that last bar line.
     mutating func addClip(trackID: UUID, grid: SourceGrid, beatmix: BeatmixLength, grids: GridLookup,
-                          stepTempo: Bool = false, draft: ClipDraft = .record) throws -> UUID {
+                          stepTempo: Bool = false, draft: ClipDraft = .record,
+                          endingAt: Int? = nil) throws -> UUID {
         func lookup(_ id: UUID) -> SourceGrid? { id == trackID ? grid : grids(id) }
         let placed = clips.enumerated().compactMap { index, clip -> (index: Int, shape: ClipGeometry, end: Double)? in
             guard let clipGrid = lookup(clip.trackID) else { return nil }
@@ -194,7 +206,8 @@ nonisolated extension MixDocument {
             return clip.id
         }
 
-        let end = Int(((last.end + 1e-9) / Double(bar)).rounded(.down)) * bar
+        let lastBar = Int(((last.end + 1e-9) / Double(bar)).rounded(.down)) * bar
+        let end = endingAt.map { min($0, lastBar) } ?? lastBar
         let start = end - beatmix.beats
         guard Double(start) > last.shape.start + 1e-6 else {
             throw EditError("The last clip is shorter than \(beatmix.beats) beats, so there is no room for a \(beatmix.title).")
