@@ -126,6 +126,9 @@ final class AppModel {
             if !store.remember(url) {
                 session.message = "“\(url.lastPathComponent)” works for now, but Ultramix could not remember it - choose it again after the next launch."
             }
+            // An autosave left by a session that crashed or lost power is
+            // offered back once the window shows the working directory.
+            Task { FilePanels.offerRecovery(session) }
         } catch {
             message = "“\(url.lastPathComponent)” cannot be used as a working directory: \(error.localizedDescription)"
         }
@@ -136,6 +139,9 @@ final class AppModel {
     @discardableResult
     func close(confirm: Bool = true) -> Bool {
         if confirm, let session, !FilePanels.confirmDiscard(session) { return false }
+        // Answered for: saved, or let go of. An ejected drive is not asked
+        // (`confirm` false) and keeps its autosave for the next launch.
+        if confirm { session?.clearRecovery() }
         session?.shutdown()
         liveSession?.shutdown()
         library?.shutdown()

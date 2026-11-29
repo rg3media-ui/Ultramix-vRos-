@@ -62,14 +62,29 @@ nonisolated struct SourceGrid: Sendable, Equatable {
     /// Where the music ends and the file's silent tail begins
     /// (`LoudnessProfile.soundEndSeconds`); nil until measured.
     var soundEndSeconds: Double? = nil
+    /// Beat lines pinned to the file, for a record whose tempo is not one
+    /// tempo (Warp.swift). Empty for almost every track: the grid then runs
+    /// straight, and everything below is the plain formula.
+    var warp: [WarpMarker] = []
 
     /// Beats from the start of the file to its first downbeat.
-    var preRollBeats: Double { firstBeatSeconds * bpm / 60 }
+    var preRollBeats: Double {
+        isWarped ? -warpMap.beat(atSeconds: 0) : firstBeatSeconds * bpm / 60
+    }
     /// The whole file, in beats of its own tempo.
-    var lengthBeats: Double { durationSeconds * bpm / 60 }
+    var lengthBeats: Double {
+        guard isWarped else { return durationSeconds * bpm / 60 }
+        let map = warpMap
+        return map.beat(atSeconds: durationSeconds) - map.beat(atSeconds: 0)
+    }
     /// Up to the end of the music, in beats of its own tempo; the whole
     /// file while that is not known.
-    var soundLengthBeats: Double { min(soundEndSeconds ?? durationSeconds, durationSeconds) * bpm / 60 }
+    var soundLengthBeats: Double {
+        let end = min(soundEndSeconds ?? durationSeconds, durationSeconds)
+        guard isWarped else { return end * bpm / 60 }
+        let map = warpMap
+        return map.beat(atSeconds: end) - map.beat(atSeconds: 0)
+    }
 }
 
 /// Where a track's gridlines fall, for the beatgrid editor: which line a
@@ -151,6 +166,11 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
     /// Nil until a clip asks for them.
     var stems: TrackStems?
 
+    /// Warp markers (Warp.swift): beat lines pinned to the file, for a
+    /// record that does not hold one tempo. They count from bar one at the
+    /// tempo set, so a correction of either takes them away.
+    var warp: [WarpMarker] = []
+
     var bpm: Double? { manualBPM ?? analysis?.bpm }
     var firstBeatSeconds: Double? { manualFirstBeatSeconds ?? analysis?.firstBeatSeconds }
     var isCorrected: Bool { manualBPM != nil || manualFirstBeatSeconds != nil }
@@ -159,7 +179,12 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
     /// laid out on the timeline without both.
     var grid: SourceGrid? {
         guard let bpm, let firstBeatSeconds, durationSeconds > 0 else { return nil }
-        return SourceGrid(bpm: bpm, firstBeatSeconds: firstBeatSeconds, durationSeconds: durationSeconds)
+        var grid = SourceGrid(bpm: bpm, firstBeatSeconds: firstBeatSeconds, durationSeconds: durationSeconds)
+        if !warp.isEmpty {
+            grid.warp = WarpMarker.valid(warp, bpm: bpm, firstBeatSeconds: firstBeatSeconds,
+                                         durationSeconds: durationSeconds)
+        }
+        return grid
     }
 
     /// The song's format as its file extension says it, the way Finder
@@ -216,6 +241,8 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
         } else {
             manualFirstBeatSeconds = firstBeatSeconds
         }
+        // The markers were set against the grid as it was.
+        if before != (manualBPM, manualFirstBeatSeconds) { warp = [] }
         return before != (manualBPM, manualFirstBeatSeconds)
     }
 
@@ -258,7 +285,7 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
     // every library saved before it.
     enum CodingKeys: String, CodingKey {
         case id, path, bookmark, title, artist, durationSeconds, addedAt
-        case state, analysis, failure, manualBPM, manualFirstBeatSeconds, sourcePath, key, cuePoints, stems
+        case state, analysis, failure, manualBPM, manualFirstBeatSeconds, sourcePath, key, cuePoints, stems, warp
     }
 
     /// Written by hand for one reason: a track with no cue points must save
@@ -282,6 +309,7 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
         try c.encodeIfPresent(key, forKey: .key)
         if !cuePoints.isEmpty { try c.encode(cuePoints, forKey: .cuePoints) }
         try c.encodeIfPresent(stems, forKey: .stems)
+        if !warp.isEmpty { try c.encode(warp, forKey: .warp) }
     }
 
     init(from decoder: Decoder) throws {
@@ -311,6 +339,8 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
         // Unreadable, the stems are as good as not there: the track is
         // separated again, rather than the library failing to load.
         stems = (try? c.decodeIfPresent(TrackStems.self, forKey: .stems)) ?? nil
+        // Unreadable markers are no markers: the grid runs straight.
+        warp = ((try? c.decodeIfPresent([WarpMarker].self, forKey: .warp)) ?? nil) ?? []
         // An analysis interrupted by quitting is not running any more.
         if state == .running { state = .pending }
     }

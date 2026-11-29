@@ -103,7 +103,9 @@ struct BeatgridEditor: View {
         let bpm = track.bpm ?? 120
         let first = track.firstBeatSeconds ?? 0
         let duration = max(track.durationSeconds, 1)
-        let grid = SourceGrid(bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
+        var grid = SourceGrid(bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
+        // The track's warp markers, checked against the grid as it is now.
+        grid.warp = WarpMarker.valid(track.warp, bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
         return VStack(spacing: 0) {
             header(track)
             Divider()
@@ -111,6 +113,8 @@ struct BeatgridEditor: View {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 0) {
                         gridSection(track, bpm: bpm, first: first)
+                        Divider()
+                        warpSection(track, grid: grid)
                         Divider()
                         cueSection(track, grid: grid)
                     }
@@ -138,7 +142,7 @@ struct BeatgridEditor: View {
                                   onGoToCue: { goTo($0, grid: grid) })
                     .frame(minHeight: 70)
                     Divider()
-                    fitRow(track, bpm: bpm, first: first, duration: duration)
+                    fitRow(track, bpm: bpm, first: first, duration: duration, grid: grid)
                 }
             }
         }
@@ -278,6 +282,63 @@ struct BeatgridEditor: View {
         }
         .fixedSize()
         .help("Run the analysis again with the analyser chosen in Settings, searching only close to a tempo - this replaces the grid edited by hand - or go back to the analysis as it was")
+    }
+
+    // MARK: - Warp
+
+    /// Warp markers (Warp.swift), for a record that does not hold one
+    /// tempo: found from the kicks, or set one line at a time. The click
+    /// Play gives stays on the straight grid.
+    private func warpSection(_ track: Track, grid: SourceGrid) -> some View {
+        let pinned = grid.warp.contains { $0.beat == selectedLine }
+        let beat = 60 / max(grid.bpm, 1)
+        let kick = WarpMarker.nearestKick(onsets, to: grid.time(ofLine: selectedLine), within: beat / 2)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                sectionTitle("Warp")
+                Spacer()
+                Text(grid.warp.isEmpty ? "No markers" : "\(grid.warp.count) \(grid.warp.count == 1 ? "marker" : "markers")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Follow the Kicks") { followKicks(track) }
+                .frame(maxWidth: .infinity)
+                .disabled(onsets.isEmpty)
+                .help("For a record whose tempo drifts: set warp markers wherever the kicks leave the grid, so the lines follow them. Replaces the markers there are.")
+            HStack(spacing: 6) {
+                Button("Pin Line to Kick") {
+                    guard let kick else { return }
+                    library.setWarp(trackID, WarpMarker.pinning(grid.warp, beat: selectedLine, seconds: kick))
+                }
+                .disabled(kick == nil || selectedLine <= 0)
+                .help(selectedLine <= 0 ? "Select a line after bar one - bar one itself is moved with Bar 1 at"
+                      : "Pin the selected line onto the kick nearest it; the grid bends to pass through it")
+                Button("Unpin") {
+                    library.setWarp(trackID, grid.warp.filter { $0.beat != selectedLine })
+                }
+                .disabled(!pinned)
+                .help("Take the marker off the selected line")
+            }
+            Button("Remove All Markers") { library.setWarp(trackID, []) }
+                .frame(maxWidth: .infinity)
+                .disabled(grid.warp.isEmpty)
+                .help("The grid runs straight again, at the tempo above")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    /// Warp markers from the kicks; says so when the record needs none.
+    private func followKicks(_ track: Track) {
+        guard let bpm = track.bpm, let first = track.firstBeatSeconds else { return }
+        let markers = AutoWarp.markers(kicks: onsets, bpm: bpm, firstBeatSeconds: first,
+                                       durationSeconds: max(track.durationSeconds, 1))
+        if markers.isEmpty {
+            session.message = "The kicks of this song stay on the grid - no warp markers are needed."
+        } else {
+            library.setWarp(trackID, markers)
+        }
     }
 
     // MARK: - Left column
@@ -508,7 +569,7 @@ struct BeatgridEditor: View {
             Button {
                 guard let seconds else { return }
                 centreSeconds = seconds
-                selectedLine = BeatLines.nearestLine(to: seconds, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds)
+                selectedLine = grid.nearestLine(to: seconds)
             } label: {
                 Label("Center Playhead", systemImage: "scope")
                     .labelStyle(.adaptive(iconOnly: compact))
@@ -522,9 +583,11 @@ struct BeatgridEditor: View {
 
     /// Under the strip: the grid's fit over the whole song, which is also
     /// the overview to drag the view along, and what it found in words.
-    private func fitRow(_ track: Track, bpm: Double, first: Double, duration: Double) -> some View {
+    private func fitRow(_ track: Track, bpm: Double, first: Double, duration: Double, grid: SourceGrid) -> some View {
+        // Against the bent grid on a warped track: the bar then shows how
+        // well the markers hold.
         let fit = onsets.isEmpty ? nil
-            : GridFit.summary(kicks: onsets, bpm: bpm, firstBeat: first, duration: duration)
+            : GridFit.summary(kicks: grid.straightened(onsets), bpm: bpm, firstBeat: first, duration: duration)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Text("Grid fit")
@@ -535,7 +598,7 @@ struct BeatgridEditor: View {
                            visibleLength: visibleRange.upperBound - visibleRange.lowerBound) { seconds in
                     centreSeconds = seconds
                 } onEnd: { seconds in
-                    selectedLine = BeatLines.nearestLine(to: seconds, bpm: bpm, firstBeat: first)
+                    selectedLine = grid.nearestLine(to: seconds)
                 }
                 .frame(height: 14)
                 Text("Drag to navigate")
@@ -544,7 +607,7 @@ struct BeatgridEditor: View {
                     .fixedSize()
             }
             if let fit {
-                fitNotes(fit, track: track, first: first, duration: duration)
+                fitNotes(fit, track: track, first: first, duration: duration, grid: grid)
             }
         }
         .padding(.horizontal, 12)
@@ -553,7 +616,8 @@ struct BeatgridEditor: View {
 
     /// What the fit bar found, in words, with the fix that exists for it.
     @ViewBuilder
-    private func fitNotes(_ fit: GridFit.Summary, track: Track, first: Double, duration: Double) -> some View {
+    private func fitNotes(_ fit: GridFit.Summary, track: Track, first: Double, duration: Double,
+                          grid: SourceGrid) -> some View {
         if let baseline = fit.alignment {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.left.and.right").foregroundStyle(.secondary)
@@ -577,10 +641,24 @@ struct BeatgridEditor: View {
         if let drift = fit.drift {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text(String(format: "From %@ the kicks drift away from the grid (%+.0f ms, later %+.0f ms). One tempo cannot follow that - fit the grid to the part you will mix.",
+                Text(String(format: "From %@ the kicks drift away from the grid (%+.0f ms, later %+.0f ms). One tempo cannot follow that - let warp markers follow the kicks, or fit the grid to the part you will mix.",
                             Self.clock(drift.from), drift.firstOffset * 1000, drift.lastOffset * 1000))
                     .lineLimit(1)
                 Button("Show") { showSeconds = drift.from }
+                if !grid.isWarped {
+                    Button("Follow the Kicks") { followKicks(track) }
+                        .help("Set warp markers where the kicks leave the grid, so the lines follow the record's tempo")
+                }
+            }
+            .font(.callout)
+        }
+        if grid.isWarped {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform.path").foregroundStyle(.orange)
+                Text("\(grid.warp.count) warp \(grid.warp.count == 1 ? "marker" : "markers") - the orange lines - bend the grid to the record. The fit above is the bent grid's.")
+                    .lineLimit(1)
+                Button("Remove") { library.setWarp(trackID, []) }
+                    .help("Take every warp marker away: the grid runs straight again")
             }
             .font(.callout)
         }
@@ -669,7 +747,7 @@ struct BeatgridEditor: View {
 
     private func step(_ direction: Int, grid: SourceGrid) {
         selectedLine += direction
-        showSeconds = BeatLines.time(ofLine: selectedLine, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds)
+        showSeconds = grid.time(ofLine: selectedLine)
     }
 
     // MARK: - Cue points
@@ -680,7 +758,7 @@ struct BeatgridEditor: View {
         if preview.isPlaying, preview.trackID == trackID {
             return min(max(0, preview.positionSeconds - preview.outputLatency), grid.durationSeconds)
         }
-        return BeatLines.time(ofLine: selectedLine, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds)
+        return grid.time(ofLine: selectedLine)
     }
 
     private func cueSeconds(_ track: Track, _ number: Int) -> Double {
@@ -697,7 +775,7 @@ struct BeatgridEditor: View {
     }
 
     private func goTo(_ cue: CuePoint, grid: SourceGrid) {
-        selectedLine = BeatLines.nearestLine(to: cue.seconds, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds)
+        selectedLine = grid.nearestLine(to: cue.seconds)
         showSeconds = cue.seconds
         if preview.isPlaying, preview.trackID == trackID {
             preview.seek(toSeconds: cue.seconds)

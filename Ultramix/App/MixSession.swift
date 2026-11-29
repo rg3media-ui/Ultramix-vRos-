@@ -169,6 +169,9 @@ final class MixSession {
     /// stays still.
     private(set) var liveShift = 0
     @ObservationIgnored private var liveTimer: Timer?
+    /// The autosave's clock, and the mix as it was last written there.
+    @ObservationIgnored private var autosaveTimer: Timer?
+    @ObservationIgnored private var autosaved: MixDocument?
     /// The Rec button (see KnobRecorder): the mix only, never the live set.
     @ObservationIgnored private var recorder: KnobRecorder?
     var isRecording = false {
@@ -219,6 +222,15 @@ final class MixSession {
         }
         if let failure = engine.failure { message = failure }
         if !live { recorder = KnobRecorder(session: self) }
+        if !live {
+            // The autosave (MixRecovery.swift): the mix only - a live set
+            // is never saved, so there is nothing of it to keep.
+            let timer = Timer(timeInterval: MixRecovery.interval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.autosave() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            autosaveTimer = timer
+        }
         refreshMixFiles()
         // A mix copied into the folder in Finder shows up once Ultramix is in
         // front again; the folder is not watched while nobody can open a menu.
@@ -656,10 +668,13 @@ final class MixSession {
         let grids = grids
         if let mark = selectedMark {
             perform { try $0.apply(.preset(chosen), toMark: mark, grids: grids) }
+            if chosen == .bassSwap { separateForStemSwitches() }
             return
         }
         let ids = selection.isEmpty ? nil : selection
         perform { try $0.autoCrossfade(ids, style: chosen, grids: grids) }
+        // A bass swap moves the bass stems, so its songs are separated.
+        if chosen == .bassSwap { separateForStemSwitches() }
     }
 
     // MARK: - Transition bars
@@ -671,6 +686,7 @@ final class MixSession {
         let grids = grids
         var added: MarkRef?
         perform { added = try $0.addMark(from: start, to: end, style: style, grids: grids) }
+        if style == .bassSwap { separateForStemSwitches() }
         if let added {
             selection = []
             selectedMark = added
@@ -697,6 +713,7 @@ final class MixSession {
         if case .preset(let style) = choice { transitionStyle = style }
         let grids = grids
         perform { try $0.apply(choice, toMark: mark, grids: grids) }
+        if choice == .preset(.bassSwap) { separateForStemSwitches() }
     }
 
     func removeSelectedMark() {
@@ -948,6 +965,8 @@ final class MixSession {
     func shutdown() {
         liveTimer?.invalidate()
         liveTimer = nil
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         activeObserver = nil
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
@@ -1136,6 +1155,7 @@ final class MixSession {
         engine.seek(toFrame: 0)
         rebuild()
         refreshMixFiles()
+        clearRecovery()
     }
 
     func open(_ url: URL) {
@@ -1154,6 +1174,7 @@ final class MixSession {
             engine.seek(toFrame: 0)
             rebuild()
             refreshMixFiles()
+            clearRecovery()
         } catch {
             message = "\(url.lastPathComponent) could not be opened: \(error.localizedDescription)"
         }
@@ -1171,9 +1192,90 @@ final class MixSession {
             fileURL = url
             isDirty = false
             refreshMixFiles()
+            clearRecovery()
         } catch {
             message = "The mix could not be saved: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Autosave
+
+    //
+    // See MixRecovery.swift. The autosave is there only while the mix has
+    // unsaved changes; every way of answering for them - Save, New, Open, a
+    // quit that asked - takes it away.
+
+    private var recoveryURL: URL { MixRecovery.url(in: library.workspace.root) }
+
+    /// Writes the unsaved mix beside the library, if it has changed since
+    /// it was last written there. Called every `MixRecovery.interval`.
+    func autosave() {
+        guard !isLive, isDirty, document != autosaved else { return }
+        var stored = document
+        let used = Set(document.clips.map(\.trackID))
+        stored.tracks = used.compactMap { library.reference(for: $0) }.sorted { $0.path < $1.path }
+        let recovery = MixRecovery(original: MixRecovery.name(for: fileURL, mixes: library.workspace.mixes),
+                                   savedAt: Date().timeIntervalSince1970, mix: stored)
+        do {
+            let data = try recovery.fileData()
+            try SafeWrite.replace(recoveryURL) { try data.write(to: $0) }
+            autosaved = document
+        } catch {
+            // Said nothing of: it is tried again in half a minute, and a
+            // message every time would be worse than the risk it names.
+        }
+    }
+
+    /// Takes the autosave away: its changes are saved, or were let go of.
+    func clearRecovery() {
+        guard !isLive else { return }
+        autosaved = nil
+        try? FileManager.default.removeItem(at: recoveryURL)
+    }
+
+    /// The autosave a session left that ended without an answer - a crash,
+    /// a power cut, a drive pulled. Nil when there is none to read.
+    func pendingRecovery() -> MixRecovery? {
+        guard !isLive, let data = try? Data(contentsOf: recoveryURL) else { return nil }
+        return try? MixRecovery.load(from: data)
+    }
+
+    /// Opens an autosave as the mix, unsaved: under the name of the mix it
+    /// belongs to when that is still in the Mixes folder, so Save goes
+    /// there; as an untitled mix otherwise.
+    func restore(_ recovery: MixRecovery) {
+        for reference in recovery.mix.tracks { library.adopt(reference) }
+        engine.pause()
+        document = recovery.mix
+        // A mix outside the working directory needs the user's pick again
+        // before the sandbox lets it be written: Save As asks for it.
+        let inMixes = recovery.original.map { !$0.hasPrefix("/") } ?? false
+        let original = inMixes ? MixRecovery.file(named: recovery.original, mixes: library.workspace.mixes) : nil
+        fileURL = original.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        isDirty = true
+        selection = []
+        history.clear()
+        refreshUndo()
+        engine.seek(toFrame: 0)
+        rebuild()
+        refreshMixFiles()
+        autosaved = document
+    }
+
+    // MARK: - What fits
+
+    /// The record a track from the library would be mixed out of - the one
+    /// playing at the playhead, or the one the mix ends on - as it plays:
+    /// its tempo there and its key with the clip's shift. What the
+    /// library's Fits the Mix goes by (MixMatch.swift); nil for an empty mix.
+    var mixReference: MixMatch.Reference? {
+        let grids = grids
+        guard let out = document.outgoing(atBeat: playheadBeat(), grids: grids) else { return nil }
+        let clip = document.clips[out.index]
+        guard let track = library.track(clip.trackID) else { return nil }
+        let master = document.masterLocked ? document.masterBPM : nil
+        guard let bpm = master ?? clip.targetBPM ?? track.bpm else { return nil }
+        return MixMatch.Reference(bpm: bpm, key: track.key.map { $0.key.transposed(by: clip.keyShift) })
     }
 
     // MARK: - Bounce

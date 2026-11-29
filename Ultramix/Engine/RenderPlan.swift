@@ -204,12 +204,19 @@ nonisolated final class RenderPlan: @unchecked Sendable {
                 // sample; for a loop copy, shifted by however many bodies.
                 let downbeat = piece.fileStart + grid.preRollBeats
                 let phase = downbeat - downbeat.rounded(.down)
-                for voice in voices {
-                    segments.append(RenderSegment(clipID: clip.id, lane: clip.lane, audio: frames,
-                                                  startFrame: start, endFrame: end,
-                                                  fileStartBeat: piece.fileStart, sourceBPM: grid.bpm,
-                                                  gridPhase: phase,
-                                                  gain: gain, stems: voice.stems, part: voice.part))
+                // A warped track's piece is cut again wherever a marker
+                // changes the tempo (Warp.swift); any other is one run.
+                for run in grid.pieces(of: piece) {
+                    let runStart = grid.isWarped ? max(start, frame(run.start)) : start
+                    let runEnd = grid.isWarped ? min(end, frame(run.end)) : end
+                    guard runEnd > runStart else { continue }
+                    for voice in voices {
+                        segments.append(RenderSegment(clipID: clip.id, lane: clip.lane, audio: frames,
+                                                      startFrame: runStart, endFrame: runEnd,
+                                                      fileStartBeat: run.fileStart, sourceBPM: run.bpm,
+                                                      gridPhase: phase,
+                                                      gain: gain, stems: voice.stems, part: voice.part))
+                    }
                 }
             }
         }

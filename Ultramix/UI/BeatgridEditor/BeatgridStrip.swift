@@ -312,7 +312,7 @@ struct BeatgridStrip: View {
         if free {
             onPick(seconds)
         } else {
-            onSelect(BeatLines.nearestLine(to: seconds, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds))
+            onSelect(grid.nearestLine(to: seconds))
         }
     }
 
@@ -326,8 +326,7 @@ struct BeatgridStrip: View {
     /// picture agree with what will be heard.
     private func snap(_ seconds: Double, free: Bool) -> Double {
         guard !free else { return max(0, min(seconds, grid.durationSeconds)) }
-        let beat = 60 / max(grid.bpm, 1)
-        let line = grid.firstBeatSeconds + ((seconds - grid.firstBeatSeconds) / beat).rounded() * beat
+        let line = grid.time(ofLine: grid.nearestLine(to: seconds))
         return max(0, min(line, grid.durationSeconds))
     }
 
@@ -419,9 +418,12 @@ struct BeatgridStrip: View {
         // Only over the song: past its end a grid marks nothing. The
         // clamping and the emptiness are BeatLines' business (see there:
         // doing it here cost four crashes).
-        guard let indices = BeatLines.indices(from: layout.visible.lowerBound, to: layout.visible.upperBound,
-                                              bpm: grid.bpm, firstBeat: grid.firstBeatSeconds,
-                                              duration: grid.durationSeconds) else { return }
+        guard let indices = grid.lineIndices(from: layout.visible.lowerBound, to: layout.visible.upperBound)
+        else { return }
+        // On a warped track (Warp.swift) the lines follow the markers, and
+        // a pinned line is drawn in its own colour, whatever the zoom.
+        let map = grid.isWarped ? grid.warpMap : nil
+        let pinned = Set(grid.warp.map(\.beat))
         let (firstIndex, lastIndex) = (indices.lowerBound, indices.upperBound)
         // Beat lines go first as the song is zoomed out: at a dozen pixels
         // apart they stop telling the beats apart and start striping the
@@ -432,13 +434,16 @@ struct BeatgridStrip: View {
         guard showBars else { return }
         for k in firstIndex...lastIndex {
             let downbeat = ((k % 4) + 4) % 4 == 0
-            guard downbeat || showBeats else { continue }
-            let x = layout.x(BeatLines.time(ofLine: k, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds))
+            let isPinned = pinned.contains(k)
+            guard downbeat || showBeats || isPinned else { continue }
+            let x = layout.x(map?.seconds(atBeat: Double(k))
+                             ?? BeatLines.time(ofLine: k, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds))
             var line = Path()
             line.move(to: CGPoint(x: x, y: layout.waveTop))
             line.addLine(to: CGPoint(x: x, y: layout.size.height))
-            let color: Color = k == 0 ? StripColors.barOne : downbeat ? StripColors.bar : StripColors.beat
-            context.stroke(line, with: .color(color), lineWidth: downbeat ? 1.6 : 1)
+            let color: Color = k == 0 ? StripColors.barOne : isPinned ? .orange
+                : downbeat ? StripColors.bar : StripColors.beat
+            context.stroke(line, with: .color(color), lineWidth: downbeat || isPinned ? 1.6 : 1)
             if downbeat, spacing * 4 >= 26 {
                 let bar = k / 4 + (k < 0 ? 0 : 1)
                 context.draw(Text("\(bar)").font(.system(size: 10, weight: .semibold)).foregroundStyle(color),
@@ -456,8 +461,9 @@ struct BeatgridStrip: View {
         let beat = 60 / max(grid.bpm, 1)
         var onGrid = Path()
         var offGrid = Path()
+        let map = grid.isWarped ? grid.warpMap : nil
         for t in onsets where visible.contains(t) {
-            let phase = (t - grid.firstBeatSeconds) / beat
+            let phase = map?.beat(atSeconds: t) ?? (t - grid.firstBeatSeconds) / beat
             let offset = abs(phase - phase.rounded()) * beat
             let x = layout.x(t)
             if offset <= GridFitBar.onLine {
@@ -489,7 +495,7 @@ struct BeatgridStrip: View {
     }
 
     private func selection(_ context: inout GraphicsContext, _ layout: StripLayout) {
-        let x = layout.x(BeatLines.time(ofLine: selectedLine, bpm: grid.bpm, firstBeat: grid.firstBeatSeconds))
+        let x = layout.x(grid.time(ofLine: selectedLine))
         guard x >= -6, x <= layout.size.width + 6 else { return }
         var line = Path()
         line.move(to: CGPoint(x: x, y: layout.waveTop))

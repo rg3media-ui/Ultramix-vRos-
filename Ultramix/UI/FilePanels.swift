@@ -112,6 +112,30 @@ enum FilePanels {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    /// Offers back the autosave of a session that ended without an answer
+    /// (MixRecovery.swift): restored as the open mix, unsaved, or let go of.
+    static func offerRecovery(_ session: MixSession) {
+        guard let recovery = session.pendingRecovery() else { return }
+        // Nothing in it: nothing to ask about.
+        guard !recovery.mix.clips.isEmpty, !session.isDirty else {
+            if !session.isDirty { session.clearRecovery() }
+            return
+        }
+        let name = recovery.original.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+            ?? "Untitled Mix"
+        let when = Date(timeIntervalSince1970: recovery.savedAt).formatted(date: .abbreviated, time: .shortened)
+        let alert = NSAlert()
+        alert.messageText = "Restore the unsaved changes to “\(name)”?"
+        alert.informativeText = "Ultramix was closed before this mix was saved. Its autosave from \(when) has \(recovery.mix.clips.count) \(recovery.mix.clips.count == 1 ? "clip" : "clips"). Restore opens it as it was then, still unsaved; Discard deletes the autosave."
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Discard")
+        if alert.runModal() == .alertFirstButtonReturn {
+            session.restore(recovery)
+        } else {
+            session.clearRecovery()
+        }
+    }
+
     /// True when it is fine to throw the current mix away: nothing unsaved,
     /// saved now, or the user said so.
     static func confirmDiscard(_ session: MixSession) -> Bool {

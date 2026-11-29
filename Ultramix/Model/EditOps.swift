@@ -535,7 +535,7 @@ nonisolated extension MixDocument {
         for clip in clips where clip.trackID == trackID {
             guard let shape = geometry(clip, grids), beat >= shape.start, beat <= shape.end else { continue }
             let fileStart = shape.segments().last { beat >= $0.start && beat <= $0.end }?.fileStart ?? shape.fileStart
-            return max(0, min((beat - fileStart) * 60 / max(grid.bpm, 1), grid.durationSeconds))
+            return max(0, min(grid.seconds(atFileBeat: beat - fileStart), grid.durationSeconds))
         }
         return nil
     }

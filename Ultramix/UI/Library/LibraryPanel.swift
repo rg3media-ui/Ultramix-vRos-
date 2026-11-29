@@ -61,6 +61,9 @@ struct LibraryPanel: View {
     /// at every launch: a filter left on from yesterday hides tracks with
     /// nothing on screen to say why, apart from one small checkbox.
     @State private var bpmFilter = BPMFilter()
+    /// Only the tracks that go with the record playing, in tempo and key
+    /// (MixMatch.swift). Off at every launch, like a search.
+    @State private var fitsOnly = false
     @AppStorage("libraryBPMLower") private var storedLower = 122.0
     @AppStorage("libraryBPMUpper") private var storedUpper = 125.0
     @AppStorage("libraryBPMOctaves") private var storedOctaves = false
@@ -114,9 +117,11 @@ struct LibraryPanel: View {
         let positions: [UUID: Int]? = source.crate.map { crate in
             Dictionary(library.crates.tracks(in: crate).enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         }
+        let reference = fitsOnly ? session.mixReference : nil
         let matching = library.tracks.filter { track in
             if let positions, positions[track.id] == nil { return false }
             guard filter.matches(track.bpm) else { return false }
+            if let reference, !MixMatch.fits(bpm: track.bpm, key: track.key?.key, reference) { return false }
             guard !words.isEmpty else { return true }
             let text = "\(track.artist ?? "") \(track.title) \(track.path)"
             return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
@@ -349,6 +354,9 @@ struct LibraryPanel: View {
                             ? library.selection.first.flatMap { library.track($0)?.bpm } : nil)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
+            MixFitBar(isOn: $fitsOnly, reference: session.mixReference)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
             Divider()
             let treeOpen = (appleExpanded && showAppleMusic) || (cratesExpanded && !library.crates.items.isEmpty)
             SourceTree(source: $source, appleExpanded: $appleExpanded, cratesExpanded: $cratesExpanded,
@@ -396,7 +404,7 @@ struct LibraryPanel: View {
                     .width(44)
                     .customizationID("time")
                     TableColumn("Key", value: \.keySortValue) { row in
-                        KeyCell(analysis: row.track.key)
+                        KeyCell(analysis: row.track.key, fits: keyFits(row.track))
                     }
                     .width(64)
                     .customizationID("key")
@@ -437,7 +445,7 @@ struct LibraryPanel: View {
                 // reuses none. Selection and column layout are bindings and
                 // survive. The tempo range filters the same rows, so it is part
                 // of the identity too.
-                .id(TableIdentity(source: source, search: search, bpm: bpmFilter))
+                .id(TableIdentity(source: source, search: search, bpm: bpmFilter, fits: fitsOnly))
                 .task {
                     if let stored = try? JSONDecoder().decode(TableColumnCustomization<LibraryRow>.self, from: storedColumns) {
                         columns = stored
@@ -645,6 +653,13 @@ struct LibraryPanel: View {
         return .handled
     }
 
+    /// Whether a track's key sits with the key of the record playing - the
+    /// Key column marks those, filter or not.
+    private func keyFits(_ track: Track) -> Bool {
+        guard let key = track.key?.key, let playing = session.mixReference?.key else { return false }
+        return MixMatch.keysFit(key, playing)
+    }
+
     /// Tracks in the order the table shows them, which is the order a
     /// chain of beatmixes should follow; a selection by itself has none.
     private func ordered(_ ids: Set<UUID>) -> [UUID] {
@@ -732,6 +747,37 @@ private struct TableIdentity: Hashable {
     let source: LibrarySource
     let search: String
     let bpm: BPMFilter
+    let fits: Bool
+}
+
+/// Fits the Mix: the list narrowed to the tracks that go with the record a
+/// new one would be mixed out of, and that record's tempo and key beside
+/// it, so it is plain what the list is measured against.
+struct MixFitBar: View {
+    @Binding var isOn: Bool
+    let reference: MixMatch.Reference?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Toggle("Fits the Mix", isOn: $isOn)
+                .toggleStyle(.checkbox)
+                .disabled(reference == nil)
+                .help("Show only tracks within 6 % of the tempo of the record playing (or at half or double it) and in a key next to its key on the Camelot wheel: the same, its relative, or a fifth up or down. Tracks without a key are kept.")
+            Text(label)
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .controlSize(.small)
+    }
+
+    private var label: String {
+        guard let reference else { return "nothing in the mix yet" }
+        let tempo = String(format: "%.1f BPM", reference.bpm)
+        return reference.key.map { "with \($0.camelot) · \(tempo)" } ?? "with \(tempo)"
+    }
 }
 
 /// The tempo range filter: on or off, its two bounds, and in a second row,
@@ -1101,6 +1147,8 @@ struct AddModeMenu: View {
 /// analysis was unsure.
 struct KeyCell: View {
     let analysis: KeyAnalysis?
+    /// Its key goes with the key of the record playing (MixMatch.swift).
+    var fits = false
 
     var body: some View {
         if let analysis {
@@ -1110,10 +1158,11 @@ struct KeyCell: View {
                     .frame(width: 26, alignment: .trailing)
                 Text(analysis.key.name)
             }
-            .foregroundStyle(analysis.isUncertain ? Color.secondary.opacity(0.6) : Color.primary)
-            .help(analysis.isUncertain
-                  ? "\(analysis.key.name) (\(analysis.key.camelot)) - uncertain: another key fits almost as well"
-                  : "\(analysis.key.name) (\(analysis.key.camelot))")
+            .foregroundStyle(fits ? Color.green : analysis.isUncertain ? Color.secondary.opacity(0.6) : Color.primary)
+            .help((analysis.isUncertain
+                   ? "\(analysis.key.name) (\(analysis.key.camelot)) - uncertain: another key fits almost as well"
+                   : "\(analysis.key.name) (\(analysis.key.camelot))")
+                  + (fits ? " - goes with the key of the record playing" : ""))
         } else {
             Text("–").foregroundStyle(.secondary)
         }

@@ -2692,6 +2692,8 @@ section("transition moves: every style as moves, exactly as it was written") {
         case (.filterReveal, true):
             return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }, .lowPass: { 1 - 0.85 * (1 - $0) }]
         case (.tape, true), (.air, true), (.telephone, true): return [.volume: rise]
+        case (.bassSwap, false): return [.volume: late(0.5)]
+        case (.bassSwap, true): return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }]
         }
     }
     for style in TransitionStyle.allCases {
@@ -6150,6 +6152,263 @@ section("stem presets: an intro and an outro, replaced and cleared") {
     let shortID = try! short.addClip(trackID: track, grid: tiny, grids: { _ in tiny })
     check((try? short.applyStemPreset(shortID, preset: .drums, side: .intro, beats: 32, grids: { _ in tiny })) == nil,
           "no room on a clip shorter than the preset")
+}
+// MARK: - Warp markers
+
+section("warp: without markers the grid is the one it always was") {
+    let grid = SourceGrid(bpm: 124.5, firstBeatSeconds: 0.731, durationSeconds: 200)
+    check(!grid.isWarped && grid.preRollBeats == 0.731 * 124.5 / 60 && grid.lengthBeats == 200 * 124.5 / 60,
+          "pre-roll and length to the bit")
+    let segment = ClipSegment(start: 10, end: 90, fileStart: 6.5)
+    check(grid.pieces(of: segment) == [SourcePiece(start: 10, end: 90, fileStart: 6.5, bpm: 124.5)],
+          "a segment is one piece, itself")
+    check(grid.time(ofLine: 7) == BeatLines.time(ofLine: 7, bpm: 124.5, firstBeat: 0.731)
+          && grid.nearestLine(to: 30) == BeatLines.nearestLine(to: 30, bpm: 124.5, firstBeat: 0.731),
+          "the lines where BeatLines puts them")
+}
+
+section("warp: beats and seconds through the markers, both ways") {
+    // 120 BPM, bar one at 1 s. Beat 64 really falls at 34 s (33 s by the
+    // lines: the record runs slow), beat 128 at 66 s (back at 120).
+    var grid = SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 120)
+    grid.warp = [WarpMarker(beat: 64, seconds: 34), WarpMarker(beat: 128, seconds: 66)]
+    let map = grid.warpMap
+    check(near(map.bpms[0], 64 * 60 / 33.0, 1e-9) && near(map.bpms[1], 120, 1e-9) && map.bpms[2] == 120,
+          "the tempo of each stretch: \(map.bpms)")
+    check(near(grid.seconds(atBeat: 0), 1, 1e-12) && near(grid.seconds(atBeat: 64), 34, 1e-12)
+          && near(grid.seconds(atBeat: 32), 17.5, 1e-12) && near(grid.seconds(atBeat: 96), 50, 1e-12)
+          && near(grid.seconds(atBeat: 130), 67, 1e-12), "the lines pass through the markers")
+    let round = stride(from: -3.0, through: 230.0, by: 0.37).allSatisfy {
+        near(grid.beat(atSeconds: grid.seconds(atBeat: $0)), $0, 1e-9)
+    }
+    check(round, "beat(seconds(b)) round-trips, before bar one and after the last marker")
+    check(near(grid.preRollBeats, map.bpms[0] / 60, 1e-12), "the pre-roll runs at the first stretch's tempo")
+    check(near(grid.lengthBeats, grid.preRollBeats + 128 + 54 * 2, 1e-9), "the length is counted along the bent grid")
+    check(grid.time(ofLine: 64) == 34 && grid.nearestLine(to: 34.1) == 64, "the editor's lines follow")
+
+    check(grid.lineIndices(from: 33.9, to: 35.1) == 64...66 && grid.lineIndices(from: 200, to: 300) == nil
+          && SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 120).lineIndices(from: 0.9, to: 2.1) == 0...2,
+          "the lines in a window, bent or straight")
+    let heard = [1.0, 17.5, 34.0, 50.0, 66.0]
+    let flat = grid.straightened(heard)
+    check(zip(flat, [1.0, 17.0, 33.0, 49.0, 65.0]).allSatisfy { near($0, $1, 1e-9) },
+          "kicks on the bent grid read as on a straight one: \(flat)")
+    check(WarpMarker.pinning(grid.warp, beat: 96, seconds: 50.2).map(\.beat) == [64, 96, 128]
+          && WarpMarker.pinning(grid.warp, beat: 64, seconds: 34.2) == [WarpMarker(beat: 64, seconds: 34.2), WarpMarker(beat: 128, seconds: 66)]
+          && WarpMarker.pinning(grid.warp, beat: 0, seconds: 2) == grid.warp, "a line pinned, pinned again, and never bar one")
+    check(WarpMarker.nearestKick(heard, to: 34.1, within: 0.25) == 34.0 && WarpMarker.nearestKick(heard, to: 40, within: 0.25) == nil,
+          "the kick nearest a line, if there is one")
+
+    let bad = [WarpMarker(beat: 64, seconds: 34), WarpMarker(beat: 60, seconds: 5), WarpMarker(beat: 70, seconds: 33),
+               WarpMarker(beat: 72, seconds: 34.5), WarpMarker(beat: 500, seconds: 500), WarpMarker(beat: 0, seconds: 2)]
+    check(WarpMarker.valid(bad, bpm: 120, firstBeatSeconds: 1, durationSeconds: 120) == [WarpMarker(beat: 64, seconds: 34)],
+          "markers out of order, past the file or at an absurd tempo are dropped")
+}
+
+section("warp: a clip plays as pieces that meet without a gap") {
+    var grid = SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 120)
+    grid.warp = [WarpMarker(beat: 64, seconds: 34), WarpMarker(beat: 128, seconds: 66)]
+    let clip = Clip(trackID: UUID(), lane: 0, anchorBeat: 16)
+    let shape = ClipGeometry(clip: clip, grid: grid)
+    check(near(shape.fileStart, 16 - grid.preRollBeats, 1e-12) && near(shape.end - shape.start, grid.lengthBeats, 1e-9),
+          "the clip is as long as the bent grid says")
+    let pieces = shape.segments().flatMap { grid.pieces(of: $0) }
+    check(pieces.count == 3 && near(pieces[0].end, 80, 1e-9) && near(pieces[1].start, 80, 1e-9)
+          && near(pieces[1].end, 144, 1e-9) && near(pieces[2].end, shape.end, 1e-9), "cut at the markers: \(pieces)")
+    // Every beat of the clip plays the file where the grid says that beat is.
+    var worst = 0.0
+    for piece in pieces {
+        for step in 0...40 {
+            let beat = piece.start + (piece.end - piece.start) * Double(step) / 40
+            let played = piece.frame(atBeat: beat, sampleRate: 1)
+            worst = max(worst, abs(played - grid.seconds(atBeat: beat - 16)))
+        }
+    }
+    check(worst < 1e-9, "each piece plays the file where the grid puts the beat: \(worst)")
+    check(near(pieces[0].frame(atBeat: 16, sampleRate: 1), 1, 1e-12)
+          && near(pieces[1].frame(atBeat: 80, sampleRate: 1), 34, 1e-12), "bar one and the marker land on their kicks")
+    check(near(pieces[0].frame(atBeat: 80, sampleRate: 1), pieces[1].frame(atBeat: 80, sampleRate: 1), 1e-9),
+          "no jump in the file where two pieces meet")
+    check(near(pieces[0].frame(atBeat: shape.start, sampleRate: 1), 0, 1e-9), "the first piece starts at the file's first sample")
+}
+
+section("warp: markers follow the kicks of a record that slows down") {
+    // A kick on every beat: 120 BPM for 96 beats, then 118 for the rest.
+    var kicks: [Double] = []
+    var time = 0.5
+    for beat in 0..<400 {
+        kicks.append(time)
+        time += beat < 96 ? 0.5 : 60 / 118.0
+    }
+    let duration = time + 2
+    let markers = AutoWarp.markers(kicks: kicks, bpm: 120, firstBeatSeconds: 0.5, durationSeconds: duration)
+    check(!markers.isEmpty && markers.count < 12, "a few markers, not one a window: \(markers.count)")
+    var grid = SourceGrid(bpm: 120, firstBeatSeconds: 0.5, durationSeconds: duration)
+    let before = (0..<380).map { abs(grid.seconds(atBeat: Double($0)) - kicks[$0]) }.max() ?? 0
+    grid.warp = markers
+    check(grid.isWarped && WarpMarker.valid(markers, bpm: 120, firstBeatSeconds: 0.5, durationSeconds: duration) == markers,
+          "all of them usable")
+    let last = markers.last?.beat ?? 0
+    let after = (0..<last).map { abs(grid.seconds(atBeat: Double($0)) - kicks[$0]) }.max() ?? 1
+    check(before > 1 && after < 0.012, "the lines were up to \(before) s off the kicks, and are within \(after) s")
+
+    // A drummer: the tempo creeps from 100 to 104 BPM over the song, every
+    // kick a few milliseconds off, off-beat hits between them, and a
+    // breakdown of 32 beats without any.
+    var played: [Double] = [], lines: [Double] = []
+    var clock = 1.0
+    for beat in 0..<320 {
+        lines.append(clock)
+        let jitter = Double((beat * 7919) % 7 - 3) / 1000
+        if !(160..<192).contains(beat) {
+            played.append(clock + jitter)
+            if beat % 4 == 2 { played.append(clock + 0.21) }
+        }
+        clock += 60 / (100 + 4 * Double(beat) / 320)
+    }
+    let live = AutoWarp.markers(kicks: played, bpm: 100, firstBeatSeconds: 1, durationSeconds: clock + 1)
+    var liveGrid = SourceGrid(bpm: 100, firstBeatSeconds: 1, durationSeconds: clock + 1)
+    liveGrid.warp = live
+    let reach = live.last?.beat ?? 0
+    let off = (0..<reach).map { abs(liveGrid.seconds(atBeat: Double($0)) - lines[$0]) }.max() ?? 1
+    check(reach >= 300 && off < 0.015, "a creeping tempo is followed through a breakdown: \(live.count) markers to beat \(reach), within \(off) s")
+
+    let straight = (0..<400).map { 0.5 + Double($0) * 0.5 }
+    check(AutoWarp.markers(kicks: straight, bpm: 120, firstBeatSeconds: 0.5, durationSeconds: 205).isEmpty,
+          "a record that holds its tempo gets none")
+    check(AutoWarp.markers(kicks: [], bpm: 120, firstBeatSeconds: 0.5, durationSeconds: 205).isEmpty
+          && AutoWarp.markers(kicks: straight, bpm: 0, firstBeatSeconds: 0.5, durationSeconds: 205).isEmpty,
+          "no kicks or no tempo: none, and no crash")
+}
+
+section("warp: kept with the track, dropped with the grid it was set on") {
+    var track = Track(path: "Audio/a.mp3", bookmark: nil, title: "A", artist: nil, durationSeconds: 120)
+    track.analysis = TrackAnalysis(bpm: 120, firstBeatSeconds: 1, confidence: 1, version: 1)
+    track.state = .done
+    track.warp = [WarpMarker(beat: 64, seconds: 34)]
+    check(track.grid?.warp == track.warp, "the track's grid carries its markers")
+    let data = try! Track.encodeLibrary([track])
+    check((try? Track.decodeLibrary(data))?.first?.warp == track.warp, "saved and read back")
+    var plain = track
+    plain.warp = []
+    check(!String(data: try! Track.encodeLibrary([plain]), encoding: .utf8)!.contains("warp"),
+          "a track without markers saves as it always did")
+    track.setCorrection(bpm: 121, firstBeatSeconds: 1)
+    check(track.warp.isEmpty, "another tempo takes the markers away")
+}
+// MARK: - Bass swap, autosave, what fits the mix
+
+section("bass swap: the basslines change over in the middle, and go with the bar") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    let overlap = mix.transitions(grids)
+    check(overlap.count == 1 && overlap[0].start == 208 && overlap[0].end == 240, "32 beats of overlap: \(overlap)")
+    let silent = Automation.silenceDB, rest = AutomationKind.volume.restValue
+    func bass(_ id: UUID) -> [AutomationNode] { mix.clips.first { $0.id == id }!.parts[.bass].automation.volume }
+    func stem(_ id: UUID, _ stem: Stem) -> ClipAutomation { mix.clips.first { $0.id == id }!.parts[stem].automation }
+
+    try! mix.autoCrossfade(nil, style: .bassSwap, grids: grids)
+    check(MixDocument.bassSwapBeat(from: 208, to: 240) == 224, "the swap is on the middle beat")
+    check(bass(first) == [AutomationNode(beat: 224, value: rest), AutomationNode(beat: 224, value: silent)],
+          "the outgoing bass is cut there: \(bass(first))")
+    check(bass(second) == [AutomationNode(beat: 0, value: silent), AutomationNode(beat: 16, value: silent),
+                           AutomationNode(beat: 16, value: rest)], "the incoming bass comes in there: \(bass(second))")
+    check(Stem.allCases.filter { $0 != .bass }.allSatisfy { stem(first, $0).isEmpty && stem(second, $0).isEmpty },
+          "no other stem is touched")
+    let outBass = AutomationCurve(kind: .volume, automation: stem(first, .bass))
+    let inBass = AutomationCurve(kind: .volume, automation: stem(second, .bass))
+    check(outBass.value(at: 100) == rest && outBass.value(at: 223.9) == rest && outBass.value(at: 224.1) == silent
+          && inBass.value(at: 15.9) == silent && inBass.value(at: 16.1) == rest && inBass.value(at: 100) == rest,
+          "never two basslines, never none")
+    let marks = mix.placedMarks(grids)
+    check(marks.count == 1 && mix.hasBassSwap(over: overlap[0]), "the bar says what it is")
+    let out = AutomationCurve(kind: .volume, automation: mix.clips[0].automation)
+    check(near(out.value(at: 220), rest, 0.01) && out.value(at: 240) == silent, "the outgoing record holds its level to the middle")
+
+    try! mix.autoCrossfade(nil, style: .crossfade, grids: grids)
+    check(bass(first).isEmpty && bass(second).isEmpty && mix.clips.allSatisfy { $0.parts.isNeutral },
+          "another style takes the bass points away")
+
+    try! mix.autoCrossfade(nil, style: .bassSwap, grids: grids)
+    let ref = MarkRef(clip: mix.placedMarks(grids)[0].ref.clip, id: mix.placedMarks(grids)[0].ref.id)
+    try! mix.apply(.preset(.soft), toMark: ref, grids: grids)
+    check(mix.clips.allSatisfy { $0.parts.isNeutral }, "so does another style chosen on the bar")
+    try! mix.apply(.preset(.bassSwap), toMark: ref, grids: grids)
+    check(bass(first).count == 2 && bass(second).count == 3, "and Bass Swap on the bar writes them again")
+    try! mix.removeMark(mix.placedMarks(grids)[0].ref, grids: grids)
+    check(mix.clips.allSatisfy { $0.parts.isNeutral && $0.automation.volume.isEmpty }, "deleting the bar deletes them")
+
+    try! mix.autoCrossfade(nil, style: .bassSwap, grids: grids)
+    mix.setLocked(first, true)
+    let locked = bass(first)
+    try! mix.autoCrossfade(nil, style: .crossfade, grids: grids)
+    check(bass(first) == locked && bass(second).isEmpty, "a locked clip keeps its bass points")
+}
+
+section("autosave: written, read back, and named by the mix it belongs to") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, grids: { _ in grid })
+    try! mix.applyStemPreset(id, preset: .vocals, side: .intro, beats: 16, grids: { _ in grid })
+    mix.tracks = [TrackReference(id: track, path: "Audio/a.mp3")]
+    let recovery = MixRecovery(original: "Friday.ultramix", savedAt: 1_800_000_000, mix: mix)
+    let data = try! recovery.fileData()
+    check((try? MixRecovery.load(from: data)) == recovery, "read back as written")
+    check((try? MixRecovery.load(from: try! mix.fileData())) == nil, "a mix is not an autosave")
+    check((try? MixDocument.load(from: data))?.clips.isEmpty != false, "nor does an autosave open as a mix with clips")
+    check((try? MixRecovery.load(from: Data("{".utf8))) == nil, "a file cut short is refused, not half read")
+
+    let mixes = URL(fileURLWithPath: "/Volumes/Music/Set/Mixes", isDirectory: true)
+    check(MixRecovery.name(for: mixes.appendingPathComponent("Friday.ultramix"), mixes: mixes) == "Friday.ultramix",
+          "a mix in the Mixes folder by its name")
+    check(MixRecovery.name(for: URL(fileURLWithPath: "/Users/x/Desktop/Friday.ultramix"), mixes: mixes) == "/Users/x/Desktop/Friday.ultramix",
+          "one elsewhere by its path")
+    check(MixRecovery.name(for: nil, mixes: mixes) == nil && MixRecovery.file(named: nil, mixes: mixes) == nil,
+          "a mix never saved has none")
+    check(MixRecovery.file(named: "Friday.ultramix", mixes: mixes)?.path == "/Volumes/Music/Set/Mixes/Friday.ultramix"
+          && MixRecovery.file(named: "/Users/x/Desktop/Friday.ultramix", mixes: mixes)?.path == "/Users/x/Desktop/Friday.ultramix",
+          "and back to the file")
+    check(MixRecovery.url(in: URL(fileURLWithPath: "/Volumes/Music/Set")).lastPathComponent == "Ultramix Autosave.json",
+          "beside the library")
+}
+
+section("what fits the mix: keys next to each other on the wheel, tempos within reach") {
+    let aMinor = MusicalKey(tonic: 9, minor: true)      // 8A
+    let cMajor = MusicalKey(tonic: 0, minor: false)     // 8B
+    let eMinor = MusicalKey(tonic: 4, minor: true)      // 9A
+    let dMinor = MusicalKey(tonic: 2, minor: true)      // 7A
+    let bMinor = MusicalKey(tonic: 11, minor: true)     // 10A
+    let gMajor = MusicalKey(tonic: 7, minor: false)     // 9B
+    check(aMinor.camelot == "8A" && cMajor.camelot == "8B" && eMinor.camelot == "9A" && dMinor.camelot == "7A"
+          && bMinor.camelot == "10A" && gMajor.camelot == "9B", "the wheel as the library shows it")
+    check(MixMatch.keysFit(aMinor, aMinor) && MixMatch.keysFit(aMinor, cMajor) && MixMatch.keysFit(aMinor, eMinor)
+          && MixMatch.keysFit(aMinor, dMinor), "the same key, the relative, a fifth up and a fifth down")
+    check(!MixMatch.keysFit(aMinor, bMinor) && !MixMatch.keysFit(aMinor, gMajor), "two steps away, or a step and the other letter: not")
+    let twelve = MusicalKey(tonic: 1, minor: true), one = MusicalKey(tonic: 8, minor: true)
+    check(twelve.camelot == "12A" && one.camelot == "1A" && MixMatch.keysFit(twelve, one), "12 sits next to 1")
+    check((0..<12).allSatisfy { tonic in
+        [true, false].allSatisfy { minor in
+            let key = MusicalKey(tonic: tonic, minor: minor)
+            let fitting = (0..<12).flatMap { t in [true, false].map { MusicalKey(tonic: t, minor: $0) } }
+                .filter { MixMatch.keysFit(key, $0) }
+            return fitting.count == 4 && fitting.allSatisfy { MixMatch.keysFit($0, key) }
+        }
+    }, "every key has four that fit, itself among them, and it works both ways")
+
+    check(MixMatch.temposFit(124, 124) && MixMatch.temposFit(128, 124) && MixMatch.temposFit(117, 124)
+          && !MixMatch.temposFit(132, 124) && !MixMatch.temposFit(110, 124), "within 6 %")
+    check(MixMatch.temposFit(87, 174) && MixMatch.temposFit(174, 87) && !MixMatch.temposFit(0, 124), "half and double count")
+    let playing = MixMatch.Reference(bpm: 124, key: aMinor)
+    check(MixMatch.fits(bpm: 125, key: eMinor, playing) && !MixMatch.fits(bpm: 125, key: bMinor, playing)
+          && !MixMatch.fits(bpm: 140, key: aMinor, playing) && !MixMatch.fits(bpm: nil, key: aMinor, playing),
+          "tempo and key together")
+    check(MixMatch.fits(bpm: 125, key: nil, playing) && MixMatch.fits(bpm: 125, key: bMinor, MixMatch.Reference(bpm: 124, key: nil)),
+          "an unknown key holds nothing back")
 }
 
 // MARK: - Summary

@@ -143,6 +143,8 @@ struct HelpView: View {
                 ("Key", "The key the analysis hears, as its Camelot code and name (8A Am): the same number, or one either side with the same letter, mixes in key. Dimmed where another key fits almost as well. Click the header to sort round the wheel. It is an estimate - check by ear."),
                 ("Right-click the header", "Show or hide columns: BPM, Time, Key, LUFS (the whole song's loudness, before any trim or gain) and Type (the file format). Drag a header to reorder, drag its edge to resize. Ultramix remembers the layout on this Mac."),
             ])
+            HelpHeading("Fits the Mix")
+            HelpText("**Fits the Mix**, under the tempo range, narrows the list to the tracks that go with the record a new one would be mixed out of - the one playing at the playhead, or the one the mix ends on - whose tempo and key are shown beside it. A track fits when its tempo lies within 6 % of that record's (or of half or double it) and its key sits next to that record's key on the Camelot wheel: the same key, its relative major or minor, or a fifth up or down. A clip's key shift counts. Tracks without a key are kept. With the filter off, the Key column still shows fitting keys in green. It is a rule of thumb for what to audition first, not a judgement.")
             HelpHeading("Crates")
             HelpText("Crates are your own lists of library tracks, kept in folders, in the list of sources above the table under **Ultramix Library**. A track can be in any number of crates and stays one track in the library. Choose a crate and the table lists its tracks in the order they came in; a click on a column header sorts them, and the search and the BPM range work as in the library. In the Live tab, Auto plays the crate as it is listed. Crates belong to the working directory (Ultramix Crates.json).")
             HelpKeys([
@@ -305,6 +307,10 @@ struct HelpView: View {
             HelpHeading("Loops")
             HelpText("Drag across the waveform, or the bar above it, to mark a stretch; drag its ends to resize it, drag the middle of the bar to move it, and **I** and **O** set its start and end where the song is. It snaps to gridlines, with ⌥ for the spot itself. A click on the empty bar clears it.")
             HelpText("**Loop at End** and **Loop at Playhead** then put that stretch into the mix as a looping clip, repeated as often as **Repeat** says, with the beatmix length chosen last in the library. The loop is an ordinary clip: its edges can be dragged, its automation drawn, and ⇧⌘X replaces its transition. The mark itself is not saved - it belongs to the loop being made, not to the record.")
+            HelpHeading("Warp markers")
+            HelpText("For a record whose tempo is not one tempo - a drummer, an old disco pressing, two takes cut together - the grid's lines sit on the kicks for a while and beside them after, and the Grid fit bar turns yellow and red. **Follow the Kicks**, in the Warp section on the left and beside the drift warning, sets warp markers wherever the kicks leave the grid: each pins one beat line to the place where that beat really falls, and the grid runs straight between them. The pinned lines are orange, and the Grid fit bar then shows how well the bent grid holds.")
+            HelpText("By hand: select a line that sits beside its kick and press **Pin Line to Kick**; **Unpin** takes the marker off the selected line, **Remove All Markers** makes the grid straight again. Bar one is not pinned - it is moved with Bar 1 at, as always. Markers count from bar one at the tempo set, so changing the tempo or bar one, or analysing again, takes them away: get those right first.")
+            HelpText("In the mix a warped track plays, and is drawn, stretch by stretch at the tempo its markers make, so its beats stay on the timeline's beats from end to end. The metronome click of Play in this drawer still follows the straight grid.")
             HelpHeading("How the analysis decides")
             HelpKeys([
                 ("Tempo", "Measured from the whole track and fitted through the kicks, to about a millisecond. A measured tempo within a hair of a whole or half BPM - one that moves the grid's ends by 10 ms or less and fits as well - is taken as that round tempo: 127 rather than 126.997."),
@@ -458,6 +464,8 @@ struct HelpView: View {
                 ("Click", "Set a ramp start ◆"),
                 ("Double-click a ◆", "Remove the ramp start"),
             ])
+            HelpHeading("Autosave")
+            HelpText("While a mix has unsaved changes, a copy of it is written every half minute to Ultramix Autosave.json in the working directory. Saving, New, Open and a quit that asked about the changes delete it. If Ultramix ends any other way - a crash, a power cut, a drive pulled - the next time the working directory is opened it offers the autosave back: Restore opens the mix as it was, still unsaved, under its own name if it was a mix in the Mixes folder; Discard deletes it. The live set is never saved and has no autosave.")
             HelpHeading("Files and editing")
             HelpKeys([
                 ("⌘N", "New Mix"),

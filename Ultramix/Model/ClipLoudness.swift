@@ -21,9 +21,8 @@ nonisolated enum ClipLoudness {
     /// the body.
     static func rawLUFS(_ clip: Clip, grid: SourceGrid, profile: LoudnessProfile) -> Double? {
         let shape = ClipGeometry(clip: clip, grid: grid)
-        let secondsPerBeat = 60 / max(grid.bpm, 1)
-        return profile.integrated(fromSeconds: (shape.bodyStart - shape.fileStart) * secondsPerBeat,
-                                  toSeconds: (shape.bodyEnd - shape.fileStart) * secondsPerBeat)
+        return profile.integrated(fromSeconds: grid.seconds(atFileBeat: shape.bodyStart - shape.fileStart),
+                                  toSeconds: grid.seconds(atFileBeat: shape.bodyEnd - shape.fileStart))
     }
 
     /// Loudness of the clip as it plays: with the gain it actually gets (see

@@ -87,7 +87,8 @@ struct UltramixApp: App {
     }
 }
 
-/// Asks about unsaved changes before quitting; nothing else.
+/// Asks about unsaved changes before quitting, and takes the autosave away
+/// once they are answered for.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var session: MixSession?
     private var keyWindowObserver: NSObjectProtocol?
@@ -107,7 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let session = Self.session else { return .terminateNow }
-        return FilePanels.confirmDiscard(session) ? .terminateNow : .terminateCancel
+        guard FilePanels.confirmDiscard(session) else { return .terminateCancel }
+        // The changes are saved or were let go of: no autosave to offer back.
+        session.clearRecovery()
+        return .terminateNow
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

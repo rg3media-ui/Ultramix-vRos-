@@ -50,6 +50,10 @@ struct ClipDrawItem {
     let separated: Bool
     /// The stem row picked on this clip, if it is selected on one.
     let selectedPart: Stem?
+    /// The track's grid when it is warped (Warp.swift): the waveform is
+    /// then drawn piece by piece, each at its own tempo. Nil for a track
+    /// that holds one tempo, which is drawn as it always was.
+    var warped: SourceGrid? = nil
 
     /// The automation of a row: the clip's own, or a stem's.
     func automation(_ part: Stem?) -> ClipAutomation {
@@ -153,7 +157,8 @@ struct TimelineSnapshot {
                 parts: session.document.playedParts(clip), expanded: session.expandedLanes.contains(clip.lane),
                 stemWaveforms: library.stemWaveforms[clip.trackID], separating: library.separating[clip.trackID],
                 separated: track.stems?.isCurrent == true,
-                selectedPart: session.selection.contains(clip.id) ? session.selectedPart : nil))
+                selectedPart: session.selection.contains(clip.id) ? session.selectedPart : nil,
+                warped: grid.isWarped ? grid : nil))
         }
     }
 }
@@ -541,8 +546,22 @@ enum TimelineDrawing {
     private static func waveform(_ context: inout GraphicsContext, _ segment: ClipSegment, _ waveform: Waveform?,
                                  _ clip: ClipDrawItem, _ rect: CGRect, _ color: Color, _ size: CGSize,
                                  _ layout: TimelineLayout) {
+        // A warped track: each stretch between two markers at its own tempo.
+        guard let grid = clip.warped else {
+            self.waveform(&context, segment, sourceBPM: clip.sourceBPM, waveform, rect, color, size, layout)
+            return
+        }
+        for piece in grid.pieces(of: segment) {
+            self.waveform(&context, ClipSegment(start: piece.start, end: piece.end, fileStart: piece.fileStart),
+                          sourceBPM: piece.bpm, waveform, rect, color, size, layout)
+        }
+    }
+
+    private static func waveform(_ context: inout GraphicsContext, _ segment: ClipSegment, sourceBPM: Double,
+                                 _ waveform: Waveform?, _ rect: CGRect, _ color: Color, _ size: CGSize,
+                                 _ layout: TimelineLayout) {
         guard let waveform else { return }
-        let framesPerBeat = 60 / clip.sourceBPM * AudioFrames.sampleRate
+        let framesPerBeat = 60 / sourceBPM * AudioFrames.sampleRate
         let framesPerPixel = framesPerBeat / layout.pixelsPerBeat
         var levelIndex = 0
         while levelIndex + 1 < waveform.levels.count,

@@ -1017,10 +1017,24 @@ final class Library {
         onTrackChange?(id)
     }
 
+    /// Sets a track's warp markers (Warp.swift) - none takes them away.
+    /// Saves, and has the mix rebuilt, only when they changed.
+    func setWarp(_ id: UUID, _ markers: [WarpMarker]) {
+        guard let i = index[id], let grid = tracks[i].grid else { return }
+        let valid = WarpMarker.valid(markers, bpm: grid.bpm, firstBeatSeconds: grid.firstBeatSeconds,
+                                     durationSeconds: grid.durationSeconds)
+        guard tracks[i].warp != valid else { return }
+        tracks[i].warp = valid
+        save()
+        onTrackChange?(id)
+    }
+
     func resetCorrection(_ id: UUID) {
         guard let i = index[id], tracks[i].isCorrected else { return }
         tracks[i].manualBPM = nil
         tracks[i].manualFirstBeatSeconds = nil
+        // Set against the corrected grid, like the correction itself.
+        tracks[i].warp = []
         save()
         onTrackChange?(id)
     }
@@ -1056,6 +1070,9 @@ final class Library {
         }
         tracks[i].state = .pending
         tracks[i].analysis = nil
+        // A new analysis is a new grid; markers set on the old one would
+        // pin its lines to the wrong beats.
+        tracks[i].warp = []
         undecodable.remove(id)
         hints[id] = hint
         algorithms[id] = BeatAlgorithm.current

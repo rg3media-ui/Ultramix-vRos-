@@ -38,6 +38,8 @@ nonisolated struct Transition: Equatable, Sendable {
 
 nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
     case crossfade, soft, tape, air, underwater, telephone, stereoDrift, stereoHandoff, filterReveal
+    /// Also moves the two records' bass stems (BassSwap.swift).
+    case bassSwap
 
     var id: String { rawValue }
 
@@ -52,6 +54,7 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .stereoDrift: "Stereo Drift"
         case .stereoHandoff: "Stereo Handoff"
         case .filterReveal: "Filter Reveal"
+        case .bassSwap: "Bass Swap"
         }
     }
 
@@ -66,6 +69,7 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .stereoDrift: "The outgoing song drifts to the left as it fades; the next one stays in the centre."
         case .stereoHandoff: "The outgoing song moves from the centre to the left, the next one comes in from the right to the centre."
         case .filterReveal: "The outgoing song fades while the next one opens up from a deep low-pass."
+        case .bassSwap: "Both songs play together and swap basslines in the middle: the next one comes in without its bass, then takes over the low end while the outgoing one loses its own. Uses the stems."
         }
     }
 
@@ -125,6 +129,12 @@ nonisolated extension MixDocument {
         for transition in open {
             apply(style.moves, clip: transition.outgoing, from: transition.start, to: transition.end, incoming: false)
             apply(style.moves, clip: transition.incoming, from: transition.start, to: transition.end, incoming: true)
+            // The bass stems: written for a bass swap, and taken away where
+            // another style replaces one.
+            if style == .bassSwap || hasBassSwap(over: transition) {
+                writeBassSwap(outgoing: transition.outgoing, incoming: transition.incoming,
+                              from: transition.start, to: transition.end, on: style == .bassSwap)
+            }
             setMark(over: transition, style: style)
         }
         return open.count

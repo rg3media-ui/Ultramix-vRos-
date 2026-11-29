@@ -80,7 +80,7 @@ nonisolated enum CueRules {
     /// `s` seconds into the file lies `(s − firstBeat)` seconds of the
     /// song's own tempo past it.
     static func beat(ofCue seconds: Double, grid: SourceGrid, anchorBeat: Int) -> Double {
-        Double(anchorBeat) + (seconds - grid.firstBeatSeconds) * grid.bpm / 60
+        Double(anchorBeat) + grid.beat(atSeconds: seconds)
     }
 
     /// The beat on which a beatmix at a cue starts: the cue rounded to the

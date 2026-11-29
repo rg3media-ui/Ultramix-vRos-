@@ -161,6 +161,24 @@ unless you ask it to.
   the beat. A preset is ordinary volume automation in the clip's stem rows,
   so it shows there, can be reshaped by hand, and is replaced by the next
   one; Full Song takes it away. The song is separated if it never was.
+- **Bass Swap** — a transition style of its own: both records play
+  together at full level and exchange basslines on the middle beat of the
+  overlap. Besides the two volumes it writes the bass stems' volume, as
+  ordinary points in the stem rows; another style on the same bar takes
+  them away again. The songs are separated if they never were.
+- **Warp markers** — for a record that does not hold one tempo. In the
+  beatgrid editor, **Follow the Kicks** pins beat lines to where the kicks
+  really fall, and the grid runs straight between the pins; a line can also
+  be pinned or unpinned by hand. A warped track plays and is drawn stretch
+  by stretch at the tempo its markers make - nothing is rendered for it -
+  and a track without markers is untouched. Changing the tempo or bar one,
+  or analysing again, removes the markers.
+- **Fits the Mix** — a library filter for what goes with the record
+  playing: tempo within 6 % (or half or double), key next to its key on the
+  Camelot wheel. Fitting keys show green in the Key column either way.
+- **Autosave** — unsaved changes are written every half minute to
+  `Ultramix Autosave.json` in the working directory and offered back after
+  a crash or a power cut; Save, New, Open and an answered quit delete it.
 - **Transition bars** — every transition and beatmix gets a bar in a strip
   under the ruler, like a cycle range in a DAW. Drag its ends or the whole bar
   and the transition is written again there; right-click for another style;
@@ -209,6 +227,7 @@ changes it later.
 <Working directory>/
   Ultramix Library.json   the library: tracks, analysis, corrections
   Ultramix Crates.json    your crates and folders
+  Ultramix Autosave.json  unsaved changes to the open mix, while there are any
   Audio/                  copies of the imported songs
   Mixes/                  saved mixes (.ultramix)
   Bounces/                WAV and MP3 exports
