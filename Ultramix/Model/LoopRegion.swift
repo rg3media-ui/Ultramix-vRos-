@@ -41,7 +41,10 @@ nonisolated struct LoopRegion: Sendable, Equatable {
     func snapped(to grid: SourceGrid) -> LoopRegion {
         let beat = 60 / max(grid.bpm, 1)
         func line(_ seconds: Double) -> Double {
-            grid.firstBeatSeconds + ((seconds - grid.firstBeatSeconds) / beat).rounded() * beat
+            // On a warped track (Warp.swift) the lines are where its
+            // markers put them.
+            if grid.isWarped { return grid.time(ofLine: grid.nearestLine(to: seconds)) }
+            return grid.firstBeatSeconds + ((seconds - grid.firstBeatSeconds) / beat).rounded() * beat
         }
         return LoopRegion(from: line(startSeconds), to: line(endSeconds))
     }
@@ -49,6 +52,7 @@ nonisolated struct LoopRegion: Sendable, Equatable {
     /// Its length in beats of the track's own tempo, rounded as a clip would
     /// round it; 0 where the region is empty.
     func beats(in grid: SourceGrid) -> Int {
+        if grid.isWarped { return max(0, grid.nearestLine(to: endSeconds) - grid.nearestLine(to: startSeconds)) }
         let beat = 60 / max(grid.bpm, 1)
         return max(0, Int((lengthSeconds / beat).rounded()))
     }
@@ -93,8 +97,12 @@ nonisolated struct ClipDraft: Sendable, Equatable {
     ///   and the caller says so in its own words.
     static func loop(region: LoopRegion, grid: SourceGrid, repeats: Int) -> ClipDraft? {
         let beat = 60 / max(grid.bpm, 1)
-        let first = ((region.startSeconds - grid.firstBeatSeconds) / beat).rounded()
-        let last = ((region.endSeconds - grid.firstBeatSeconds) / beat).rounded()
+        // The lines the region's ends are nearest - on a warped track the
+        // bent grid's, so the loop is cut where its beats really fall.
+        let first = grid.isWarped ? Double(grid.nearestLine(to: region.startSeconds))
+            : ((region.startSeconds - grid.firstBeatSeconds) / beat).rounded()
+        let last = grid.isWarped ? Double(grid.nearestLine(to: region.endSeconds))
+            : ((region.endSeconds - grid.firstBeatSeconds) / beat).rounded()
         let body = last - first
         guard body >= Clip.minimumBeats else { return nil }
         let trimStart = grid.preRollBeats + first

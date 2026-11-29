@@ -6410,6 +6410,47 @@ section("what fits the mix: keys next to each other on the wheel, tempos within 
     check(MixMatch.fits(bpm: 125, key: nil, playing) && MixMatch.fits(bpm: 125, key: bMinor, MixMatch.Reference(bpm: 124, key: nil)),
           "an unknown key holds nothing back")
 }
+section("warp: loops and Smart Mix go by the bent grid") {
+    // 120 BPM by the lines; from beat 64 on the record runs at 100.
+    var grid = SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 200)
+    grid.warp = [WarpMarker(beat: 64, seconds: 33), WarpMarker(beat: 264, seconds: 153)]
+    let from = grid.seconds(atBeat: 96), to = grid.seconds(atBeat: 104)
+    check(near(from, 52.2, 1e-9) && near(to, 57, 1e-9), "beats 96 and 104 where the markers put them")
+    let region = LoopRegion(from: from + 0.1, to: to - 0.1)
+    check(region.beats(in: grid) == 8, "eight beats, though 4.6 s is nine at the track's tempo")
+    let snapped = region.snapped(to: grid)
+    check(near(snapped.startSeconds, from, 1e-9) && near(snapped.endSeconds, to, 1e-9), "snapped to the bent lines")
+    let draft = ClipDraft.loop(region: region, grid: grid, repeats: 3)
+    check(draft?.leadBeats == 96 && near(draft?.loopTail ?? 0, 16, 1e-9)
+          && near(draft?.trimStart ?? 0, grid.preRollBeats + 96, 1e-9), "the loop is cut on those lines: \(String(describing: draft))")
+    // The loop as a clip: every copy plays the file from beat 96 to 104.
+    let clip = draft!.applied(to: Clip(trackID: UUID(), lane: 0, anchorBeat: 0))
+    let pieces = ClipGeometry(clip: clip, grid: grid).segments().flatMap { grid.pieces(of: $0) }
+    check(pieces.count == 3 && pieces.allSatisfy { near($0.end - $0.start, 8, 1e-9) }
+          && pieces.allSatisfy { near($0.frame(atBeat: $0.start, sampleRate: 1), from, 1e-9)
+              && near($0.frame(atBeat: $0.end, sampleRate: 1), to, 1e-9) }, "three copies, each the same stretch of the file")
+
+    let straight = SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 200)
+    let plain = LoopRegion(from: 49.1, to: 52.9)
+    check(plain.beats(in: straight) == 8 && ClipDraft.loop(region: plain, grid: straight, repeats: 1)?.leadBeats == 96,
+          "a track without markers loops as it always did")
+
+    // Bars timed along the bent grid: 8 quiet bars, 40 full, 16 quiet -
+    // each bar's hops laid where that bar really is.
+    let levels = [Double](repeating: -28, count: 8) + [Double](repeating: -20, count: 40) + [Double](repeating: -26, count: 16)
+    var hops = [Float](repeating: 0, count: 2000)
+    for (bar, level) in levels.enumerated() {
+        let a = Int(grid.seconds(atBeat: Double(bar * 4)) / 0.1), b = Int(grid.seconds(atBeat: Double(bar * 4 + 4)) / 0.1)
+        for hop in a..<min(b + 1, hops.count) { hops[hop] = Float(pow(10, level / 10)) }
+    }
+    grid.durationSeconds = grid.seconds(atBeat: 256)
+    // The same record with one marker: 120 up to it, its own 100 after.
+    grid.bpm = 100
+    grid.warp = [WarpMarker(beat: 64, seconds: 33)]
+    let s = TrackStructure.analyse(hops: hops, grid: grid)
+    check(s?.introBeats == 32 && s?.outroStartBeat == 192 && s?.outroEndBeat == 256,
+          "intro and outro in the bent grid's beats: \(String(describing: s))")
+}
 
 // MARK: - Summary
 

@@ -67,15 +67,21 @@ nonisolated struct TrackStructure: Sendable, Equatable {
         let first = max(grid.firstBeatSeconds, 0)
         let measured = Double(hops.count) * hopSeconds
         let endSeconds = min(grid.soundEndSeconds ?? grid.durationSeconds, grid.durationSeconds, measured)
-        let span = (endSeconds - first) / barSeconds
+        // A warped track's bars are where its markers put them (Warp.swift):
+        // counted and timed along the bent grid.
+        let map = grid.isWarped ? grid.warpMap : nil
+        let span = map.map { $0.beat(atSeconds: endSeconds) / Double(Clip.beatsPerBar) } ?? (endSeconds - first) / barSeconds
         guard span.isFinite, span >= Double(fewestBars), span < 100_000 else { return nil }
         let bars = Int((span + 1e-6).rounded(.down))
+        func barStart(_ bar: Int) -> Double {
+            map?.seconds(atBeat: Double(bar * Clip.beatsPerBar)) ?? first + Double(bar) * barSeconds
+        }
 
         // Each bar's level in dB: the mean power of the hops it covers.
         var level = [Double](repeating: -100, count: bars)
         for bar in 0..<bars {
-            let from = min(Int((first + Double(bar) * barSeconds) / hopSeconds), hops.count - 1)
-            let to = min(max(from + 1, Int((first + Double(bar + 1) * barSeconds) / hopSeconds)), hops.count)
+            let from = min(max(0, Int(barStart(bar) / hopSeconds)), hops.count - 1)
+            let to = min(max(from + 1, Int(barStart(bar + 1) / hopSeconds)), hops.count)
             var sum = 0.0
             for hop in from..<to { sum += Double(hops[hop]) }
             level[bar] = 10 * log10(max(sum / Double(to - from), 1e-10))

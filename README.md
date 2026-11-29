@@ -171,7 +171,8 @@ unless you ask it to.
   really fall, and the grid runs straight between the pins; a line can also
   be pinned or unpinned by hand. A warped track plays and is drawn stretch
   by stretch at the tempo its markers make - nothing is rendered for it -
-  and a track without markers is untouched. Changing the tempo or bar one,
+  and a track without markers is untouched. Loops, Smart Mix and the
+  editor's metronome click follow the markers too. Changing the tempo or bar one,
   or analysing again, removes the markers.
 - **Fits the Mix** — a library filter for what goes with the record
   playing: tempo within 6 % (or half or double), key next to its key on the

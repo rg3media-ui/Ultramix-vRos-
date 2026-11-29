@@ -103,9 +103,12 @@ struct BeatgridEditor: View {
         let bpm = track.bpm ?? 120
         let first = track.firstBeatSeconds ?? 0
         let duration = max(track.durationSeconds, 1)
-        var grid = SourceGrid(bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
-        // The track's warp markers, checked against the grid as it is now.
-        grid.warp = WarpMarker.valid(track.warp, bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
+        // With the track's warp markers, checked against the grid as it is now.
+        let grid: SourceGrid = {
+            var grid = SourceGrid(bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
+            grid.warp = WarpMarker.valid(track.warp, bpm: bpm, firstBeatSeconds: first, durationSeconds: duration)
+            return grid
+        }()
         return VStack(spacing: 0) {
             header(track)
             Divider()
@@ -166,6 +169,11 @@ struct BeatgridEditor: View {
             preview.setGrid(bpm: bpm, firstBeatSeconds: first)
             showSeconds = first
             focused = true
+        }
+        // The click follows the warp markers: handed over when the drawer
+        // opens on a track and whenever its markers change.
+        .onChange(of: [trackID.uuidString] + grid.warp.map { "\($0.beat) \($0.seconds)" }, initial: true) {
+            preview.setClickWarp(grid)
         }
         .task {
             // A popover needs its anchor on screen; give the pane a moment.
@@ -288,7 +296,7 @@ struct BeatgridEditor: View {
 
     /// Warp markers (Warp.swift), for a record that does not hold one
     /// tempo: found from the kicks, or set one line at a time. The click
-    /// Play gives stays on the straight grid.
+    /// Play gives follows them.
     private func warpSection(_ track: Track, grid: SourceGrid) -> some View {
         let pinned = grid.warp.contains { $0.beat == selectedLine }
         let beat = 60 / max(grid.bpm, 1)
@@ -732,8 +740,12 @@ struct BeatgridEditor: View {
     /// once through `.onChange(of: region)`.
     private func moveLoopEdge(end: Bool, by beats: Int, grid: SourceGrid) {
         guard let region else { return }
+        // From line to line, so on a warped track an edge lands on the bent
+        // grid's beats; on a straight one that is a beat's length, as before.
         let beat = 60 / max(grid.bpm, 1)
-        let shift = Double(beats) * beat
+        func moved(_ seconds: Double) -> Double { grid.time(ofLine: grid.nearestLine(to: seconds) + beats) }
+        let shift = grid.isWarped ? moved(end ? region.endSeconds : region.startSeconds)
+            - (end ? region.endSeconds : region.startSeconds) : Double(beats) * beat
         if end {
             let to = min(max(region.endSeconds + shift, region.startSeconds + beat), grid.durationSeconds)
             self.region = LoopRegion(from: region.startSeconds, to: to)
@@ -796,7 +808,7 @@ struct BeatgridEditor: View {
     private func setRegionEdge(start: Bool, grid: SourceGrid, track: Track) {
         let here = spot(track, grid: grid)
         let beat = 60 / max(grid.bpm, 1)
-        let line = grid.firstBeatSeconds + ((here - grid.firstBeatSeconds) / beat).rounded() * beat
+        let line = grid.time(ofLine: grid.nearestLine(to: here))
         let other = region.map { start ? $0.endSeconds : $0.startSeconds } ?? (start ? line + 4 * beat : line - 4 * beat)
         region = LoopRegion(from: line, to: other).clamped(to: grid.durationSeconds)
     }
@@ -843,7 +855,9 @@ struct BeatgridEditor: View {
             preview.stop()
         } else if let audio = library.audio(for: trackID) {
             session.pauseForEditorPreview()
-            let line = BeatLines.time(ofLine: selectedLine, bpm: bpm, firstBeat: first)
+            // The selected line where the track's grid has it, markers and all.
+            let line = library.track(trackID)?.grid?.time(ofLine: selectedLine)
+                ?? BeatLines.time(ofLine: selectedLine, bpm: bpm, firstBeat: first)
             let from = cycle ? region?.startSeconds ?? line : line
             preview.setGrid(bpm: bpm, firstBeatSeconds: first)
             preview.play(audio, track: trackID, fromSeconds: max(0, from))

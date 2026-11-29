@@ -18,7 +18,37 @@ import Observation
 @preconcurrency import AVFoundation
 import Synchronization
 
+/// A warped grid for the click (Warp.swift), as the callback reads it: where
+/// each stretch starts, which beat that is, and how long its beats are.
+/// Immutable, and handed over as a pointer like the audio.
+nonisolated final class ClickGrid: @unchecked Sendable {
+    let seconds: [Double]
+    let beats: [Double]
+    let beatSeconds: [Double]
+
+    init(map: WarpMap) {
+        seconds = map.seconds
+        beats = map.beats
+        beatSeconds = map.bpms.map { 60 / max($0, 1e-6) }
+    }
+
+    /// The line at or before `time` and how long ago it was. `piece` is the
+    /// stretch the last call found, so a block walks the table once.
+    @inline(__always)
+    func line(atSeconds time: Double, piece: inout Int) -> (line: Double, since: Double) {
+        if piece >= seconds.count { piece = seconds.count - 1 }
+        while piece > 0, time < seconds[piece] { piece -= 1 }
+        while piece + 1 < seconds.count, time >= seconds[piece + 1] { piece += 1 }
+        let length = beatSeconds[piece]
+        let steps = ((time - seconds[piece]) / length).rounded(.down)
+        return (beats[piece] + steps, time - seconds[piece] - steps * length)
+    }
+}
+
 nonisolated final class PreviewCore: @unchecked Sendable {
+    /// The click's warped grid, or nil for a straight one - a `ClickGrid`
+    /// the player keeps alive.
+    let warp = Atomic<UnsafeRawPointer?>(nil)
     let audio = Atomic<UnsafeRawPointer?>(nil)
     let position = Atomic<Int>(0)
     let playing = Atomic<Bool>(false)
@@ -71,6 +101,8 @@ nonisolated final class PreviewCore: @unchecked Sendable {
             let clicking = click.load(ordering: .relaxed)
             let beat = Double(bitPattern: beatSeconds.load(ordering: .relaxed))
             let first = Double(bitPattern: firstBeat.load(ordering: .relaxed))
+            let warped = warp.load(ordering: .acquiring)
+            var piece = 0
             let rate = AudioFrames.sampleRate
             let fromVolume = appliedVolume
             let toVolume = Float(bitPattern: volume.load(ordering: .relaxed))
@@ -85,7 +117,19 @@ nonisolated final class PreviewCore: @unchecked Sendable {
                     let g = toVolume == fromVolume ? gain * toVolume : gain * (fromVolume + step * Float(i + 1))
                     var l = frames.samples[2 * f] * g
                     var r = frames.samples[2 * f + 1] * g
-                    if clicking && beat > 0 {
+                    if clicking, let warped {
+                        // On a warped track the click follows the markers.
+                        var k = 0.0, since = 1.0
+                        Unmanaged<ClickGrid>.fromOpaque(warped)._withUnsafeGuaranteedRef { grid in
+                            (k, since) = grid.line(atSeconds: Double(f) / rate, piece: &piece)
+                        }
+                        if since < 0.03 {
+                            let pitch = Int(k) % 4 == 0 ? 1760.0 : 1320.0
+                            let c = Float(0.3 * sin(2 * Double.pi * pitch * since) * exp(-since / 0.008))
+                            l += c
+                            r += c
+                        }
+                    } else if clicking && beat > 0 {
                         let t = Double(f) / rate - first
                         let k = (t / beat).rounded(.down)
                         let since = t - k * beat
@@ -118,6 +162,8 @@ final class PreviewPlayer {
     /// be finishing a block of the previous one when a new one is set, so it
     /// is released only after a second change.
     @ObservationIgnored private var held: [AudioFrames] = []
+    /// The click's warped grid and the one before it, kept for the same reason.
+    @ObservationIgnored private var clickGrids: [ClickGrid] = []
     /// Keeps the next ten seconds of the track in memory (see ReadAhead).
     @ObservationIgnored private let readAhead = ReadAhead()
     @ObservationIgnored private var router: OutputRouter?
@@ -227,5 +273,19 @@ final class PreviewPlayer {
     func setGrid(bpm: Double, firstBeatSeconds: Double) {
         core.beatSeconds.store((60 / max(bpm, 1)).bitPattern, ordering: .relaxed)
         core.firstBeat.store(firstBeatSeconds.bitPattern, ordering: .relaxed)
+    }
+
+    /// The click's warp: the grid's markers, or none for a grid that runs
+    /// straight - then the click goes by `setGrid` alone, as it always did.
+    func setClickWarp(_ grid: SourceGrid?) {
+        guard let grid, grid.isWarped else {
+            core.warp.store(nil, ordering: .releasing)
+            return
+        }
+        let table = ClickGrid(map: grid.warpMap)
+        // The callback may still be in a block that reads the one before:
+        // that one is let go of only after a second change, like the audio.
+        clickGrids = Array((clickGrids + [table]).suffix(2))
+        core.warp.store(UnsafeRawPointer(Unmanaged.passUnretained(table).toOpaque()), ordering: .releasing)
     }
 }
