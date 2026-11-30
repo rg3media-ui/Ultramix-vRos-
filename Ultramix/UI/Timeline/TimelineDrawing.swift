@@ -766,7 +766,7 @@ enum TimelineDrawing {
                 // is the others, so that is what the tag says.
                 let push = node.value - AutomationKind.volume.restValue
                 let focusing = snapshot.stemFocus && kind == .volume && part != nil && push > StemFocus.threshold
-                let words = focusing ? String(format: "Others %.1f dB", -StemFocus.duckPerDB * push)
+                let words = focusing ? StemFocus.othersLabel(push: push)
                                      : kind.readout(node.value, onStem: part != nil)
                 let text = Text(words)
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())

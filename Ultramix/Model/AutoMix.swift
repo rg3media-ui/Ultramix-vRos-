@@ -146,6 +146,16 @@ nonisolated enum AutoMix {
     /// overlap - from where the record was dropped, as MixMeister did.
     static let lengths = [0, 8, 16, 32, 64]
     static let lengthKey = "autoMixBeats"
+    static let styleKey = "autoMixStyle"
+
+    /// The transition a dropped track gets: its own choice, apart from the
+    /// style picked for a selected part, so mixing one part by hand never
+    /// changes what the next drop does. Air Fade - a fade with the bass
+    /// thinned by a high-pass - until another is chosen.
+    static var style: TransitionStyle {
+        get { UserDefaults.standard.string(forKey: styleKey).flatMap(TransitionStyle.init) ?? .air }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: styleKey) }
+    }
 
     static var maxBeats: Int {
         get {

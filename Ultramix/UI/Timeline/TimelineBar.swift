@@ -88,7 +88,7 @@ struct TimelineBar: View {
                 }
                 .toggleStyle(.button)
                 .padding(.leading, 4)
-                .tip("Stem Focus (like Virtual DJ EZ Remix): push a stem above 0 dB and it stays at its own level while the others go down - 4 dB for every dB. Push vocals and drums up and only bass and other drop. Pushing a stem down only lowers that stem.", session)
+                .tip("Stem Focus (like Virtual DJ EZ Remix): push a stem above 0 dB and it stays at its own level while the others go down - 4 dB for every dB, muted at a full +12 push. Push vocals and drums up and only bass and other drop. Pushing a stem down only lowers that stem.", session)
                 .accessibilityLabel("Stem Focus")
             }
 
@@ -186,7 +186,7 @@ struct TimelineBar: View {
             Section("When a Track Is Dropped - Style") {
                 ForEach(TransitionStyle.allCases) { style in
                     Toggle(style.title, isOn: Binding(
-                        get: { session.transitionStyle == style }, set: { if $0 { session.transitionStyle = style } }))
+                        get: { session.autoMixStyle == style }, set: { if $0 { session.autoMixStyle = style } }))
                 }
             }
         } label: {
@@ -196,7 +196,7 @@ struct TimelineBar: View {
                     .foregroundStyle(Color.accentColor)
                     .fontWeight(.semibold)
             } else {
-                Text(compact ? "" : "\(session.transitionStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
+                Text(compact ? "" : "\(session.autoMixStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
             }
         }
         .menuStyle(.borderlessButton)

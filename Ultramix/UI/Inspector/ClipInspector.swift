@@ -197,7 +197,7 @@ struct ClipInspector: View {
               ?? "The clip's level change, −24 to +12 dB in steps of 1 dB; 0 dB plays it as it is")
         // Under Stem Focus a stem's gain above 0 dB is a push for the others.
         if part != nil, session.stemFocus, gainDB > 0 {
-            Label(String(format: "Focus: this stem stays as it is, the others %.0f dB", -StemFocus.duckPerDB * gainDB),
+            Label("Focus: this stem stays as it is · \(StemFocus.othersLabel(push: gainDB).lowercased())",
                   systemImage: "dial.low")
                 .font(.caption)
                 .foregroundStyle(.secondary)

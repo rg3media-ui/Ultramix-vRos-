@@ -7086,6 +7086,29 @@ section("stem focus: a stem's gain above 0 dB pushes too, and the played plan fo
           && near(off.partLanes[0][Stem.drums.rawValue].volume.value(at: 20), rest, 1e-9), "with Focus off, as drawn")
 }
 
+section("stem focus: a full push mutes the others; the drop style stands apart") {
+    let rest = AutomationKind.volume.restValue
+    var full = ClipParts()
+    full.vocals.gainDB = 12
+    func at(_ p: ClipParts, _ s: Stem) -> Double { AutomationCurve(kind: .volume, automation: p[s].automation).value(at: 4) }
+    check(at(full.focused(), .drums) == Automation.silenceDB && at(full.focused(), .other) == Automation.silenceDB,
+          "vocals pushed all the way by gain: the others muted")
+    var dots = ClipParts()
+    dots.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 12)])
+    check(at(dots.focused(), .bass) == Automation.silenceDB, "and by a dot 12 dB up")
+    var most = ClipParts()
+    most.vocals.gainDB = 11
+    check(near(at(most.focused(), .bass), rest - 44, 1e-9), "short of it, 4 dB for each dB")
+    check(StemFocus.othersLabel(push: 3) == "Others -12.0 dB" && StemFocus.othersLabel(push: 12) == "Others muted", "the tag's words")
+    let key = AutoMix.styleKey
+    let saved = UserDefaults.standard.object(forKey: key)
+    UserDefaults.standard.removeObject(forKey: key)
+    check(AutoMix.style == .air, "a dropped track gets Air Fade until another is chosen")
+    AutoMix.style = .stemBlend
+    check(AutoMix.style == .stemBlend, "a choice is kept")
+    UserDefaults.standard.set(saved, forKey: key)
+}
+
 // MARK: - Summary
 
 print("\(checks) checks, \(failures) failed")

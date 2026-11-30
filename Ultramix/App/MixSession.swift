@@ -52,6 +52,11 @@ final class MixSession {
     var autoMix: Bool = AutoMix.isOn {
         didSet { AutoMix.isOn = autoMix }
     }
+    /// The style a dropped track gets (AutoMix.style) - apart from
+    /// `transitionStyle`, which a selected part, a bar and ⇧⌘X use.
+    var autoMixStyle: TransitionStyle = AutoMix.style {
+        didSet { AutoMix.style = autoMixStyle }
+    }
     /// How long Auto Mix's transitions run: the whole overlap (0) or its
     /// last so many beats. Remembered on this Mac.
     var autoMixBeats: Int = AutoMix.maxBeats {
@@ -64,7 +69,7 @@ final class MixSession {
     /// its own beatmixes.
     func remix(_ ids: Set<UUID>, from before: MixDocument) {
         guard autoMix, !isLive, !ids.isEmpty else { return }
-        let style = transitionStyle
+        let style = autoMixStyle
         let beats = autoMixBeats
         let grids = grids
         perform(undoable: false, quiet: true) {

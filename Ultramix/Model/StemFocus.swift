@@ -32,8 +32,16 @@ nonisolated enum StemFocus {
     }
 
     /// How far the other stems go down for each dB one is pushed up: +3 dB
-    /// takes them down 12, +10 all but silences them.
+    /// takes them down 12, and a full push (`fullPush`) mutes them.
     static let duckPerDB = 4.0
+    /// A push this far - the most a stem's gain can be raised - mutes the
+    /// others outright.
+    static let fullPush = 12.0
+
+    /// What a push does to the stems it ducks, in words, for the tags.
+    static func othersLabel(push: Double) -> String {
+        push >= fullPush ? "Others muted" : String(format: "Others %.1f dB", -duckPerDB * push)
+    }
     /// Less than this above untouched is not a push.
     static let threshold = 0.1
     /// The finest the ducking follows a curve between its points, in beats.
@@ -87,7 +95,8 @@ nonisolated extension ClipParts {
                 let most = pushers.filter { $0 != stem }.map { push($0, beat) }.max() ?? 0
                 guard most > StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
                 changed = true
-                let value = own <= Automation.silenceDB ? own
+                // A full push mutes them; short of it, 4 dB down for each dB.
+                let value = own <= Automation.silenceDB || most >= StemFocus.fullPush - 1e-9 ? Automation.silenceDB
                     : max(Automation.silenceDB, own - StemFocus.duckPerDB * most)
                 return AutomationNode(beat: beat, value: value)
             }
