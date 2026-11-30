@@ -276,6 +276,13 @@ struct TimelinePanel: View {
             automationSelection = nil
             return .handled
         }
+        // Points picked in a stem's level lane, in the clip tool: they are
+        // what is selected on screen, so they go, not the clip.
+        if let selection = automationSelection, !selection.isEmpty {
+            session.deleteAutomation(selection)
+            automationSelection = nil
+            return .handled
+        }
         guard !session.selection.isEmpty else { return .ignored }
         session.deleteSelection()
         return .handled
@@ -477,6 +484,20 @@ struct TimelinePanel: View {
         if let kind = tool.kind {
             return beginAutomation(lane: lane, kind: kind, beat: beat, at: p, modifiers: modifiers, layout, snapshot)
         }
+        // In the clip tool a stem's row is its level lane: a click places a
+        // point on the stem's volume, a drag moves one or selects several -
+        // the Volume tool, in that row, without going to the bar for it.
+        // The row is picked as well, so the inspector's gain and mute are
+        // that stem's.
+        if let part = layout.part(atY: p.y, lane: lane) {
+            if let clip = clipHit(at: p, lane: lane, layout, snapshot) {
+                if session.selection != [clip.id] { session.selection = [clip.id] }
+                session.selectedPart = part
+                session.rangeSelection = nil
+            }
+            return beginAutomation(lane: lane, kind: .volume, beat: beat, at: p, modifiers: modifiers, layout, snapshot)
+        }
+        automationSelection = nil
         if let clip = clipHit(at: p, lane: lane, layout, snapshot) {
             // A double-click opens the clip's beatgrid before trimming or
             // moving can take the press, so it leaves no undo step.
@@ -556,7 +577,9 @@ struct TimelinePanel: View {
             return .nothing
         }
         let value = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
-        if drawStyle != .nodes {
+        // In the clip tool - a stem's level lane - it is always points: the
+        // Draw menu is not on screen there to say otherwise.
+        if tool != .clips, drawStyle != .nodes {
             // Dragging draws the movement; with ⇧ it selects instead.
             if modifiers.contains(.shift) { return .marquee(kind: kind, lane: lane, part: part, origin: p) }
             if let clip {
@@ -1069,6 +1092,11 @@ struct TimelinePanel: View {
         }
         if layout.tempoRect.contains(p), snapshot.master == nil, rampHandle(near: p.x, layout, snapshot) != nil {
             NSCursor.resizeLeftRight.set()
+            return
+        }
+        if tool == .clips, let lane = layout.lane(atY: p.y), layout.part(atY: p.y, lane: lane) != nil {
+            // A stem's level lane: points are placed and dragged here.
+            NSCursor.crosshair.set()
             return
         }
         if tool == .clips, let lane = layout.lane(atY: p.y), let clip = clipHit(at: p, lane: lane, layout, snapshot) {

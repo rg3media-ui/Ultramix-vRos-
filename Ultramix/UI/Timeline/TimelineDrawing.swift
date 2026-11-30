@@ -646,9 +646,13 @@ enum TimelineDrawing {
             for clip in snapshot.clips {
                 for part in clip.rows {
                     let drawn = clip.automation(part)
-                    guard active || !drawn.nodes(kind).isEmpty
+                    // A stem's row is its level lane: in the clip tool its
+                    // volume curve is live, points and all, so a stem's
+                    // level is drawn without changing tools.
+                    let live = active || (snapshot.tool == .clips && kind == .volume && part != nil)
+                    guard live || !drawn.nodes(kind).isEmpty
                             || drawn.gestures.contains(where: { $0.kind == kind }) else { continue }
-                    clipAutomation(&context, clip, part: part, kind: kind, active: active, size, snapshot, layout)
+                    clipAutomation(&context, clip, part: part, kind: kind, active: live, size, snapshot, layout)
                 }
             }
         }
