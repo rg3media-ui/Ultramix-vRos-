@@ -6608,6 +6608,90 @@ section("lane geometry: an expanded lane showing only some of its stems") {
     check(LaneGeometry.rows(laneHeight: 200, stems: 0).clip == 200, "no stem rows: the lane is the clip's")
 }
 
+section("readout: a dragged point's value in a mixer's words") {
+    let rest = AutomationKind.volume.restValue
+    check(AutomationKind.volume.readout(rest, onStem: true) == "0.0 dB" && AutomationKind.volume.readout(rest + 3, onStem: true) == "+3.0 dB"
+          && AutomationKind.volume.readout(rest - 6.5, onStem: true) == "-6.5 dB"
+          && AutomationKind.volume.readout(rest - 0.01, onStem: true) == "0.0 dB", "a stem's level as the change it makes")
+    check(AutomationKind.volume.readout(-4, onStem: false) == "-4.0 dB" && AutomationKind.volume.readout(0, onStem: false) == "0.0 dB"
+          && AutomationKind.volume.readout(6, onStem: false) == "+6.0 dB", "the clip's own as the fader's dB")
+    check(AutomationKind.volume.readout(Automation.silenceDB, onStem: true) == "Silent"
+          && AutomationKind.volume.readout(Automation.silenceDB, onStem: false) == "Silent", "the bottom is silence")
+    check(AutomationKind.pan.readout(0, onStem: false) == "Centre" && AutomationKind.pan.readout(-0.5, onStem: false) == "L 50"
+          && AutomationKind.pan.readout(1, onStem: false) == "R 100", "pan left and right")
+    check(AutomationKind.lowPass.readout(1, onStem: false) == "Off" && AutomationKind.lowPass.readout(0, onStem: false) == "90 Hz"
+          && AutomationKind.lowPass.readout(0.5, onStem: false) == "1.3 kHz", "a low-pass by where it cuts")
+    check(AutomationKind.highPass.readout(0, onStem: false) == "Off" && AutomationKind.highPass.readout(1, onStem: false) == "12 kHz"
+          && AutomationKind.highPass.readout(0.5, onStem: false) == "775 Hz", "a high-pass too")
+}
+
+section("auto mix: a transition written where a record lands, and following it when it moves") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let alone = mix
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    func clip(_ id: UUID) -> Clip { mix.clips.first { $0.id == id }! }
+    func volume(_ id: UUID) -> AutomationCurve { AutomationCurve(kind: .volume, automation: clip(id).automation) }
+
+    mix.remix([second], from: alone, style: .air, grids: grids)
+    var bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 208 && bars[0].end == 240, "dropped at 208: the mix runs from there to the end: \(bars)")
+    check(volume(first).value(at: 240) == Automation.silenceDB && volume(second).value(at: 0) == Automation.silenceDB
+          && !clip(first).automation.highPass.isEmpty && clip(second).automation.highPass.isEmpty,
+          "the outgoing record fades and thins, the incoming one comes up")
+
+    // Dragged 16 beats later: the old fade must not stay at 208.
+    let dropped = mix
+    try! mix.moveClips([second], dragging: second, anchorBeat: 224, lane: 1, grids: grids)
+    mix.remix([second], from: dropped, style: .air, grids: grids)
+    bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 224 && bars[0].end == 240, "moved: the bar is over the new overlap: \(bars)")
+    check(near(volume(first).value(at: 216), AutomationKind.volume.restValue, 0.01)
+          && volume(first).value(at: 240) == Automation.silenceDB, "the outgoing record plays on to the new start, then fades")
+    check(clip(first).automation.volume.allSatisfy { $0.beat >= 223.9 } && clip(first).automation.highPass.allSatisfy { $0.beat >= 223.9 },
+          "nothing of the old transition is left behind on it")
+    check(volume(second).value(at: 0) == Automation.silenceDB && near(volume(second).value(at: 16), AutomationKind.volume.restValue, 0.01),
+          "the incoming record's rise is its new overlap's length")
+
+    // A style chosen on the bar is kept through a move.
+    try! mix.apply(.preset(.tape), toMark: mix.placedMarks(grids)[0].ref, grids: grids)
+    let styled = mix
+    try! mix.moveClips([second], dragging: second, anchorBeat: 208, lane: 1, grids: grids)
+    mix.remix([second], from: styled, style: .air, grids: grids)
+    let kept = mix.clips.flatMap(\.automation.transitions)
+    check(kept.count == 1 && kept[0].style == .tape && clip(first).automation.highPass.isEmpty
+          && !clip(first).automation.lowPass.isEmpty, "the bar keeps the style it was given")
+
+    // Dragged clear of the other record: no overlap, no transition, no points.
+    let together = mix
+    try! mix.moveClips([second], dragging: second, anchorBeat: 256, lane: 1, grids: grids)
+    mix.remix([second], from: together, style: .air, grids: grids)
+    check(mix.placedMarks(grids).isEmpty && mix.clips.allSatisfy { $0.automation.isEmpty }, "apart again: both records as they were")
+
+    // What was drawn by hand over an overlap that had no bar is left alone.
+    var drawn = MixDocument()
+    let x = try! drawn.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let y = try! drawn.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    _ = drawn.addAutomationNode(clip: x, kind: .pan, beat: 100, value: -0.5, grids: grids)
+    let hand = drawn
+    try! drawn.moveClips([y], dragging: y, anchorBeat: 224, lane: 1, grids: grids)
+    drawn.remix([y], from: hand, style: .crossfade, grids: grids)
+    check(drawn.clips.first { $0.id == x }!.automation.pan.contains { $0.beat == 100 && $0.value == -0.5 },
+          "a point drawn outside the transition stays")
+
+    var locked = MixDocument()
+    let l1 = try! locked.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let lone = locked
+    let l2 = try! locked.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    locked.setLocked(l1, true)
+    locked.remix([l2], from: lone, style: .air, grids: grids)
+    check(locked.clips.first { $0.id == l1 }!.automation.isEmpty && !locked.clips.first { $0.id == l2 }!.automation.volume.isEmpty,
+          "a locked record keeps its automation; the other still comes in")
+}
+
 // MARK: - Summary
 
 print("\(checks) checks, \(failures) failed")

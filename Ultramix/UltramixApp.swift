@@ -230,8 +230,14 @@ struct MixCommands: Commands {
                 if Self.typing { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) } else { session?.pasteClipboard() }
             }
             .keyboardShortcut("v")
-            Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
-                .keyboardShortcut("a")
+            Button("Select All") {
+                if Self.typing {
+                    NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                } else if let session {
+                    session.selection = Set(session.document.clips.map(\.id))
+                }
+            }
+            .keyboardShortcut("a")
         }
         CommandMenu("Clip") {
             Button("Snap to Beats") { session?.toggleSnap() }

@@ -380,6 +380,56 @@ nonisolated extension ClipAutomation {
     }
 }
 
+// MARK: - Readout
+
+/// A point being dragged, for the number drawn beside it.
+nonisolated struct NodeReadout: Equatable, Sendable {
+    var clip: UUID
+    var part: Stem?
+    var kind: AutomationKind
+    var node: AutomationNode
+}
+
+nonisolated extension AutomationKind {
+    /// A value of this kind in the words and units a hand on a mixer
+    /// thinks in, for the label beside a dragged point.
+    ///
+    /// Volume in dB. On a stem's row the curve is a change on top of the
+    /// stem's level and rests at `restValue`, so there it reads as that
+    /// change: "+3.0 dB" is three louder than the stem plays untouched,
+    /// "0.0 dB" is untouched. On the clip's own row it is the fader's dB.
+    /// Pan as left or right in hundredths. The filters as the frequency
+    /// they cut at - the same curve the renderer designs them from
+    /// (`LaneState.design`) - or "Off" where they are out of the circuit.
+    func readout(_ value: Double, onStem: Bool) -> String {
+        switch self {
+        case .volume:
+            if value <= Automation.silenceDB { return "Silent" }
+            let dB = onStem ? value - restValue : value
+            // No "-0.0": a hair under rest is rest.
+            let shown = abs(dB) < 0.05 ? 0 : dB
+            return String(format: shown == 0 ? "%.1f dB" : "%+.1f dB", shown)
+        case .pan:
+            let amount = Int((abs(value) * 100).rounded())
+            if amount == 0 { return "Centre" }
+            return value < 0 ? "L \(amount)" : "R \(amount)"
+        case .lowPass:
+            guard value < 1 else { return "Off" }
+            return Self.frequency(18_000 * pow(1.0 / 200, 1 - Swift.max(value, 0)))
+        case .highPass:
+            guard value > 0 else { return "Off" }
+            return Self.frequency(50 * pow(240, Swift.min(value, 1)))
+        }
+    }
+
+    /// "850 Hz", "2.4 kHz", "12 kHz".
+    static func frequency(_ hertz: Double) -> String {
+        if hertz < 1000 { return "\(Int(hertz.rounded())) Hz" }
+        let k = hertz / 1000
+        return k < 10 ? String(format: "%.1f kHz", k) : "\(Int(k.rounded())) kHz"
+    }
+}
+
 // MARK: - Evaluation
 
 /// A clip's curve for one parameter, in clip-local beats: nodes with the

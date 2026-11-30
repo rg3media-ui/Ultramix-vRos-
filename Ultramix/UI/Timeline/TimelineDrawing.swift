@@ -106,10 +106,13 @@ struct TimelineSnapshot {
     /// The stretch of a clip marked for Copy, Cut and Delete, as dragged -
     /// timeline beats (RangeEdit.swift).
     var range: ClipRange?
+    /// The point being dragged: its value is written beside it.
+    var readout: NodeReadout?
 
     init(session: MixSession, library: Library, tool: TimelineTool, draft: DraftGesture?,
          selection: AutomationSelection? = nil, marquee: CGRect? = nil, accent: Color = .accentColor,
-         draftMark: ClosedRange<Double>? = nil) {
+         draftMark: ClosedRange<Double>? = nil, readout: NodeReadout? = nil) {
+        self.readout = readout
         range = session.rangeSelection
         self.selection = selection
         self.marquee = marquee
@@ -742,6 +745,28 @@ enum TimelineDrawing {
             if picked?.contains(node, clip: clip.id) == true {
                 let ring = Path(ellipseIn: CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14))
                 context.stroke(ring, with: .color(snapshot.accent), lineWidth: 2)
+            }
+            // The point under the hand: its value in a tag beside it, so a
+            // drag is read as it is made - louder or quieter and by how
+            // much, or where the filter cuts. To the right of the point and
+            // above it, clear of the pointer; to the left near the right
+            // edge, and below near the top, so it is never cut off.
+            if let readout = snapshot.readout, readout.clip == clip.id, readout.part == part, readout.kind == kind,
+               readout.node == node {
+                let text = Text(kind.readout(node.value, onStem: part != nil))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+                let label = context.resolve(text)
+                let textSize = label.measure(in: CGSize(width: 200, height: 40))
+                let box = CGSize(width: textSize.width + 10, height: textSize.height + 4)
+                let right = point.x + 12 + box.width <= size.width
+                let above = point.y - 10 - box.height >= TimelineLayout.rulerHeight
+                let origin = CGPoint(x: right ? point.x + 12 : point.x - 12 - box.width,
+                                     y: above ? point.y - 10 - box.height : point.y + 10)
+                let tag = CGRect(origin: origin, size: box)
+                context.fill(Path(roundedRect: tag, cornerRadius: 4), with: .color(Color.black.opacity(0.82)))
+                context.stroke(Path(roundedRect: tag, cornerRadius: 4), with: .color(snapshot.accent), lineWidth: 1)
+                context.draw(label, at: CGPoint(x: tag.midX, y: tag.midY), anchor: .center)
             }
         }
     }

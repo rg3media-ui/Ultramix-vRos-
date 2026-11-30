@@ -43,8 +43,29 @@ final class MixSession {
     /// The transition ⇧⌘X and the Crossfade buttons apply: the one chosen
     /// last, remembered on this Mac.
     var transitionStyle: TransitionStyle = TransitionStyle(
-        rawValue: UserDefaults.standard.string(forKey: "transitionStyle") ?? "") ?? .crossfade {
+        rawValue: UserDefaults.standard.string(forKey: "transitionStyle") ?? "") ?? .air {
         didSet { UserDefaults.standard.set(transitionStyle.rawValue, forKey: "transitionStyle") }
+    }
+    /// Auto Mix (AutoMix.swift): a record put over the end of another gets
+    /// its transition at once, in the style above, and the transition
+    /// follows the record when it is moved. Remembered on this Mac.
+    var autoMix: Bool = AutoMix.isOn {
+        didSet { AutoMix.isOn = autoMix }
+    }
+
+    /// Writes the transitions of clips just added, moved or trimmed again
+    /// (`MixDocument.remix`); `before` is the mix as it was before the
+    /// edit. Part of that edit's undo step. The mix only: a live set makes
+    /// its own beatmixes.
+    func remix(_ ids: Set<UUID>, from before: MixDocument) {
+        guard autoMix, !isLive, !ids.isEmpty else { return }
+        let style = transitionStyle
+        let grids = grids
+        perform(undoable: false, quiet: true) { $0.remix(ids, from: before, style: style, grids: grids) }
+        // A bass swap moves the bass stems, so its songs are separated.
+        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style == .bassSwap } }) {
+            separateForStemSwitches()
+        }
     }
     /// The beatmix the toolbar's Beatmix button adds with: the one chosen
     /// last, remembered on this Mac.
@@ -430,10 +451,13 @@ final class MixSession {
             return
         }
         var added: UUID?
+        let before = document
         perform { document in
             added = try document.addClip(trackID: trackID, grid: grid, lane: lane, startBeat: startBeat, grids: grids)
         }
         if let added {
+            // Dropped over the end of another record: that is the mix.
+            if document.clips.contains(where: { $0.id == added }) { remix([added], from: before) }
             selection = [added]
             tool = .clips
         }
@@ -833,7 +857,9 @@ final class MixSession {
         let ids = selection
         guard !ids.isEmpty else { return }
         let grids = grids
+        let before = document
         perform(quiet: true) { try $0.nudgeClips(ids, byBeats: beats, grids: grids) }
+        if document != before { remix(ids, from: before) }
     }
 
     /// Deletes the automation selected on the timeline; one undo step.

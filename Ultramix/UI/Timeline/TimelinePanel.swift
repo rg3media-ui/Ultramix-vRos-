@@ -60,6 +60,10 @@ struct TimelinePanel: View {
     @State private var hoveredMark: MarkRef?
     /// The clip under the pointer, for the context menu.
     @State private var hoveredClip: UUID?
+    /// The mix as it was when the drag began, for Auto Mix to compare with.
+    @State private var dragBefore: MixDocument?
+    /// The automation lane shown last, for A to go back to.
+    @State private var lastAutomationTool: TimelineTool = .volume
     @State private var zoomBase: Double?
     /// The wheel's state - a reference, so that tracking the pointer does not
     /// redraw the timeline on every move.
@@ -137,7 +141,7 @@ struct TimelinePanel: View {
                                                                      : TimelineLayout.tempoOpenHeight)
                 let snapshot = TimelineSnapshot(session: session, library: library, tool: tool, draft: draft,
                                                 selection: automationSelection, marquee: marquee,
-                                                accent: accent, draftMark: draftMark)
+                                                accent: accent, draftMark: draftMark, readout: dragReadout)
                 ScrollView(.horizontal) {
                     Color.clear
                         .frame(width: TimelineLayout.contentWidth(endBeat: session.endBeat, pixelsPerBeat: pixelsPerBeat,
@@ -252,9 +256,24 @@ struct TimelinePanel: View {
             automationSelection = nil
             marquee = nil
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "bBlLmMeEgG"), phases: .down) { press in
+        .onChange(of: tool) {
+            if tool != .clips { lastAutomationTool = tool }
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "bBlLmMeEgGaAzZxX12345"), phases: .down) { press in
+            // With ⌘ these are the menus' keys (⌘A, ⌘X, ⌘Z, ⌘1 …), not these.
+            guard !press.modifiers.contains(.command) else { return .ignored }
             switch press.characters.lowercased() {
             case "g": session.toggleSnap()
+            // A, as in a DAW: between the clips and the automation lane
+            // used last. 1 to 5 pick a lane outright, in the bar's order.
+            case "a": session.tool = tool == .clips ? lastAutomationTool : .clips
+            case "1", "2", "3", "4", "5":
+                let index = (Int(press.characters) ?? 1) - 1
+                session.tool = TimelineTool.allCases[min(index, TimelineTool.allCases.count - 1)]
+            // Z fills the view with the marked stretch, or the selected
+            // clips; X goes back out to the whole mix.
+            case "z": zoomToSelection()
+            case "x": zoom(toBeats: 0, max(session.endBeat, 16))
             case "b": session.splitSelection(atBeat: session.playheadBeat())
             case "e": session.toggleBeatgrid()
             case "l": session.toggleLoopSelection()
@@ -305,6 +324,36 @@ struct TimelinePanel: View {
         pixelsPerBeat = min(max(pixelsPerBeat * factor, TimelineZoom.range.lowerBound),
                             TimelineZoom.range.upperBound)
         return .handled
+    }
+
+    /// Z: the marked stretch, else the selected clips, else the whole mix,
+    /// from edge to edge of the view.
+    private func zoomToSelection() {
+        if let range = session.activeRange { return zoom(toBeats: range.start, range.end) }
+        let grids = session.grids
+        let shapes = session.document.clips.filter { session.selection.contains($0.id) }
+            .compactMap { session.document.geometry($0, grids) }
+        guard let start = shapes.map(\.start).min(), let end = shapes.map(\.end).max() else {
+            return zoom(toBeats: 0, max(session.endBeat, 16))
+        }
+        zoom(toBeats: start, end)
+    }
+
+    /// Sets the zoom so `start…end` fills the view, a small margin either
+    /// side, and scrolls there. The zoom's own onChange does the scrolling
+    /// (`wheel.pending`, as the wheel zoom uses it); at a zoom that does
+    /// not change, there is no onChange, and the scroll is made here.
+    private func zoom(toBeats start: Double, _ end: Double) {
+        let margin: CGFloat = 24
+        let length = max(end - start, 1)
+        let wanted = Double(max(viewportWidth - 2 * margin, 100)) / length
+        let zoomed = min(max(wanted, TimelineZoom.range.lowerBound), TimelineZoom.range.upperBound)
+        if zoomed == pixelsPerBeat {
+            scrollPosition.scrollTo(x: max(0, CGFloat(start * zoomed) + TimelineLayout.leadingPad - margin))
+            return
+        }
+        wheel.pending = (start, margin)
+        pixelsPerBeat = zoomed
     }
 
     /// Tab steps to the next tool and ⇧Tab to the previous. Handled here so
@@ -410,6 +459,7 @@ struct TimelinePanel: View {
                 if drag == nil {
                     focused = true
                     heldOrder = layout.laneOrder
+                    dragBefore = session.document
                     drag = begin(at: value.startLocation, layout, snapshot)
                 }
                 update(value, layout, snapshot)
@@ -587,9 +637,27 @@ struct TimelinePanel: View {
             }
             return .pendingNode(clip: nil, lane: lane, part: part, kind: kind, beat: beat, value: value)
         }
-        // A click places a node, a drag selects - which one is only known
-        // once the pointer moves, or is released without moving.
-        return .pendingNode(clip: clip?.id, lane: lane, part: part, kind: kind, beat: snap(beat), value: value)
+        // ⇧ selects: a drag from here is a rectangle.
+        if modifiers.contains(.shift) { return .marquee(kind: kind, lane: lane, part: part, origin: p) }
+        // On a clip, the press itself places the point and has hold of it:
+        // press, drag to the level wanted with its number beside it, let
+        // go - one movement, one undo step. A press and release without
+        // moving is the click that always placed a point.
+        if let clip {
+            let grids = session.grids
+            session.beginGesture()
+            var placed: AutomationNode?
+            session.perform(undoable: false, quiet: true) {
+                placed = $0.addAutomationNode(clip: clip.id, part: part, kind: kind, beat: snap(beat), value: value,
+                                              grids: grids)
+            }
+            if let placed {
+                automationSelection = nil
+                return .node(clip: clip.id, lane: lane, part: part, kind: kind, node: placed)
+            }
+        }
+        // Outside every clip nothing is placed; a drag from there selects.
+        return .pendingNode(clip: nil, lane: lane, part: part, kind: kind, beat: snap(beat), value: value)
     }
 
     private func update(_ value: DragGesture.Value, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
@@ -655,8 +723,18 @@ struct TimelinePanel: View {
         case .node(let clip, let lane, let part, let kind, let node):
             // Held to the clip: dragged past its edge, the point stops on it -
             // and to its row: the value is read in the row it was grabbed in.
-            let beat = snap(layout.beat(p.x))
-            let level = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
+            var beat = snap(layout.beat(p.x))
+            var level = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
+            let flags = NSEvent.modifierFlags
+            // ⇧ keeps the point on its beat: only its value moves.
+            if flags.contains(.shift), let anchor = session.document.clips.first(where: { $0.id == clip })?.anchorBeat {
+                beat = node.beat + Double(anchor)
+            }
+            // A stem's level catches on "unchanged" within half a dB, so
+            // putting it back is not a hunt for the pixel; ⌘ lets it past.
+            if kind == .volume, part != nil, !flags.contains(.command), abs(level - kind.restValue) < 0.5 {
+                level = kind.restValue
+            }
             var stored: AutomationNode?
             session.perform(undoable: false, quiet: true) { document in
                 stored = document.moveAutomationNode(clip: clip, part: part, kind: kind, from: node, toBeat: beat,
@@ -709,6 +787,15 @@ struct TimelinePanel: View {
         guard let drag else { return }
         let grids = session.grids
         switch drag {
+        // A clip moved or trimmed has other overlaps than it had: with
+        // Auto Mix on, its transitions are written again where they now lie
+        // (AutoMix.swift) - once, here, not on every step of the drag.
+        case .moveClip(let id, _):
+            if let before = dragBefore {
+                session.remix(session.selection.contains(id) ? session.selection : [id], from: before)
+            }
+        case .trim(let id, _, true):
+            if let before = dragBefore { session.remix([id], from: before) }
         case .emptyLane:
             // Only a click: a drag that wandered off and came back is not
             // a decision about where the playhead goes.
@@ -764,6 +851,13 @@ struct TimelinePanel: View {
             try document.moveClips(ids, dragging: id, anchorBeat: layout.beat(p.x) - grab,
                                    lane: lane, step: step, grids: grids)
         }
+    }
+
+    /// The point a drag has hold of, for the number drawn beside it. A point
+    /// just placed by a click is held for as long as the button is down.
+    private var dragReadout: NodeReadout? {
+        guard case .node(let clip, _, let part, let kind, let node)? = drag else { return nil }
+        return NodeReadout(clip: clip, part: part, kind: kind, node: node)
     }
 
     /// How tall the strip at a clip's top is that takes hold of the whole

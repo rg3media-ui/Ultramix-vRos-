@@ -101,6 +101,13 @@ struct TimelineBar: View {
             }
             .help("What a dragged clip snaps to: Off does not move clips, Free any beat, Half every half bar, Full bar lines. ⌥← ⌥→ still move a beat.")
 
+            Toggle(isOn: Binding(get: { session.autoMix }, set: { session.autoMix = $0 })) {
+                Text(compact ? "Auto" : "Auto Mix").fixedSize()
+            }
+            .toggleStyle(.button)
+            .help("Auto Mix: a track dropped or dragged over the end of another gets its transition at once - from where it was put to where the other ends - in the style chosen under Transition, and the transition follows the track when it is moved. Off: nothing is written until you apply one.")
+            .accessibilityLabel("Auto Mix")
+
             Spacer(minLength: 8)
 
             Toggle(isOn: $follow) {
