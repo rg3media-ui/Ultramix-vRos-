@@ -6587,6 +6587,27 @@ section("filter sweeps: opening over an intro, closing over an outro") {
           "a locked clip keeps its automation")
 }
 
+section("lane geometry: an expanded lane showing only some of its stems") {
+    check(LaneGeometry.expandedWeight(stems: 4) == LaneGeometry.expandedWeight
+          && LaneGeometry.minimumExpanded(stems: 4) == LaneGeometry.minimumExpanded, "all four: as it always was")
+    let four = LaneGeometry.rows(laneHeight: 360), same = LaneGeometry.rows(laneHeight: 360, stems: 4)
+    check(four.clip == same.clip && four.stem == same.stem
+          && LaneGeometry.heights(total: 600, expanded: [false, true, false])
+              == LaneGeometry.heights(total: 600, expanded: [false, true, false], stems: 4), "the default is four")
+    for count in 1...4 {
+        for height in [80.0, 150, 360] {
+            let rows = LaneGeometry.rows(laneHeight: height, stems: count)
+            check(near(rows.clip + Double(count) * rows.stem, height, 1e-9) || rows.stem == LaneGeometry.minimumStemRow,
+                  "\(count) stems in \(height): the rows add up to the lane")
+        }
+    }
+    let one = LaneGeometry.rows(laneHeight: 300, stems: 1)
+    check(near(one.stem, 100, 1e-9) && near(one.clip, 200, 1e-9), "one stem alone has a third of the lane: \(one)")
+    let lanes = LaneGeometry.heights(total: 600, expanded: [true, false], stems: 1)
+    check(near(lanes[0], 360, 1e-9) && near(lanes[1], 240, 1e-9), "and its lane takes less than with all four: \(lanes)")
+    check(LaneGeometry.rows(laneHeight: 200, stems: 0).clip == 200, "no stem rows: the lane is the clip's")
+}
+
 // MARK: - Summary
 
 print("\(checks) checks, \(failures) failed")

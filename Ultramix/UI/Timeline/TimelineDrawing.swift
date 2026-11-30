@@ -54,6 +54,8 @@ struct ClipDrawItem {
     /// then drawn piece by piece, each at its own tempo. Nil for a track
     /// that holds one tempo, which is drawn as it always was.
     var warped: SourceGrid? = nil
+    /// The stems its lane has a row for when expanded (TimelineLayout.stems).
+    var stems: [Stem] = Stem.allCases
 
     /// The automation of a row: the clip's own, or a stem's.
     func automation(_ part: Stem?) -> ClipAutomation {
@@ -61,7 +63,7 @@ struct ClipDrawItem {
     }
 
     /// The rows it draws automation in: its own, and its stems' when expanded.
-    var rows: [Stem?] { expanded ? [nil] + Stem.allCases.map { $0 } : [nil] }
+    var rows: [Stem?] { expanded ? [nil] + stems.map { $0 } : [nil] }
 }
 
 /// A step, sine or triangle being dragged out, before it is committed.
@@ -162,7 +164,7 @@ struct TimelineSnapshot {
                 stemWaveforms: library.stemWaveforms[clip.trackID], separating: library.separating[clip.trackID],
                 separated: track.stems?.isCurrent == true,
                 selectedPart: session.selection.contains(clip.id) ? session.selectedPart : nil,
-                warped: grid.isWarped ? grid : nil))
+                warped: grid.isWarped ? grid : nil, stems: session.shownStems))
         }
     }
 }
@@ -539,7 +541,7 @@ enum TimelineDrawing {
     private static func stemRows(_ context: inout GraphicsContext, _ clip: ClipDrawItem, _ rect: CGRect,
                                  _ color: Color, _ size: CGSize, _ layout: TimelineLayout) {
         var lines = Path()
-        for stem in Stem.allCases {
+        for stem in clip.stems {
             let row = layout.rowRect(clip.lane, part: stem)
             let box = CGRect(x: rect.minX, y: row.minY, width: rect.width, height: row.height)
             lines.move(to: CGPoint(x: rect.minX, y: row.minY))
@@ -564,9 +566,9 @@ enum TimelineDrawing {
             }
         }
         context.stroke(lines, with: .color(color.opacity(0.35)), lineWidth: 0.5)
-        guard clip.stemWaveforms == nil else { return }
-        let first = layout.rowRect(clip.lane, part: Stem.allCases.first!)
-        let last = layout.rowRect(clip.lane, part: Stem.allCases.last!)
+        guard clip.stemWaveforms == nil, let top = clip.stems.first, let bottom = clip.stems.last else { return }
+        let first = layout.rowRect(clip.lane, part: top)
+        let last = layout.rowRect(clip.lane, part: bottom)
         let note = clip.separating.map { "Separating into stems… \(Int($0 * 100)) %" }
             ?? (clip.separated ? "Loading the stems…" : "Click to separate into stems")
         context.draw(Text(note).font(.system(size: 10)).foregroundStyle(.secondary),

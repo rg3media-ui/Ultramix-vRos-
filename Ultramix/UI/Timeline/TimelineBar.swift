@@ -66,6 +66,27 @@ struct TimelineBar: View {
 
             Divider().frame(height: 16)
 
+            // Which stems have a row under the clips. Beside the tools on
+            // purpose: the tool says what is drawn - volume, a filter - and
+            // these say on what, so "high-pass on the drums" is two clicks
+            // side by side.
+            HStack(spacing: 2) {
+                if !compact {
+                    Text("Stems").foregroundStyle(.secondary).fixedSize().padding(.trailing, 4)
+                }
+                ForEach(Stem.allCases, id: \.self) { stem in
+                    Toggle(isOn: Binding(get: { session.isStemShown(stem) },
+                                         set: { _ in session.toggleShownStem(stem) })) {
+                        Text(compact ? String(stem.name.prefix(1)).uppercased() : stem.name.capitalized).fixedSize()
+                    }
+                    .toggleStyle(.button)
+                    .help("Show or hide the \(stem.name) row under every clip. Whatever the tool on the left draws - volume, pan, a filter - is drawn on that stem alone in its row. The first one switched on opens the lanes; the last one switched off folds them.")
+                    .accessibilityLabel("\(stem.name.capitalized) rows")
+                }
+            }
+
+            Divider().frame(height: 16)
+
             // For every clip, so it shows whatever is selected. "Move" and
             // not "Snap": Off does not let a clip be dragged at all.
             HStack(spacing: 6) {

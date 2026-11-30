@@ -28,10 +28,20 @@ nonisolated enum LaneGeometry {
     static let minimumStemRow = 18.0
     static var minimumExpanded: Double { minimumLane + Double(Stem.allCases.count) * minimumStemRow }
 
-    /// Each lane's height, in the order given, sharing `total`.
-    static func heights(total: Double, expanded: [Bool]) -> [Double] {
-        let weights = expanded.map { $0 ? expandedWeight : laneWeight }
-        let minimums = expanded.map { $0 ? minimumExpanded : minimumLane }
+    /// What an expanded lane counts when it shows `stems` of the four stem
+    /// rows: the clip's row and half a row for each - 3 with all four, as
+    /// `expandedWeight` always was, and less with fewer, so a lane showing
+    /// only its vocals does not take the room of one showing everything.
+    static func expandedWeight(stems: Int) -> Double { laneWeight + 0.5 * Double(stems) }
+
+    static func minimumExpanded(stems: Int) -> Double { minimumLane + Double(stems) * minimumStemRow }
+
+    /// Each lane's height, in the order given, sharing `total`. `stems` is
+    /// how many stem rows an expanded lane shows; all four unless the
+    /// timeline shows only some.
+    static func heights(total: Double, expanded: [Bool], stems: Int = Stem.allCases.count) -> [Double] {
+        let weights = expanded.map { $0 ? expandedWeight(stems: stems) : laneWeight }
+        let minimums = expanded.map { $0 ? minimumExpanded(stems: stems) : minimumLane }
         var fixed = [Double?](repeating: nil, count: expanded.count)
         // Whichever lane its share leaves under its minimum gets the
         // minimum, and the rest is shared again among the others.
@@ -53,9 +63,13 @@ nonisolated enum LaneGeometry {
     /// adding up to `height`. A third for the clip, a sixth each for the
     /// stems; where a third is under a lane's minimum, the clip's row keeps
     /// the minimum and the stems share the rest.
-    static func rows(laneHeight height: Double) -> (clip: Double, stem: Double) {
-        let stems = Double(Stem.allCases.count)
-        var stem = height * 0.5 / expandedWeight
+    ///
+    /// With fewer than four stem rows shown, each still gets half the
+    /// clip's share: one stem alone has a third of the lane to draw in.
+    static func rows(laneHeight height: Double, stems count: Int = Stem.allCases.count) -> (clip: Double, stem: Double) {
+        guard count > 0 else { return (height, 0) }
+        let stems = Double(count)
+        var stem = height * 0.5 / expandedWeight(stems: count)
         if height - stems * stem < minimumLane { stem = max(minimumStemRow, (height - minimumLane) / stems) }
         return (height - stems * stem, stem)
     }

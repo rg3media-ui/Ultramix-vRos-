@@ -132,6 +132,7 @@ struct TimelinePanel: View {
             GeometryReader { geometry in
                 let layout = TimelineLayout(pixelsPerBeat: pixelsPerBeat, scrollX: scrollX, size: geometry.size,
                                             laneOrder: heldOrder ?? session.laneOrder, expanded: session.expandedLanes,
+                                            stems: session.shownStems,
                                             tempoHeight: tempoFolded ? TimelineLayout.tempoFoldedHeight
                                                                      : TimelineLayout.tempoOpenHeight)
                 let snapshot = TimelineSnapshot(session: session, library: library, tool: tool, draft: draft,
@@ -964,6 +965,12 @@ struct TimelinePanel: View {
                 let expanded = session.expandedLanes.contains(lane)
                 Button(expanded ? "Hide Stem Rows" : "Show Stem Rows") { session.setLaneExpanded(lane, !expanded) }
             }
+            // Which stems have a row - the bar's stem buttons, here.
+            Divider()
+            ForEach(Stem.allCases, id: \.self) { stem in
+                Toggle("\(stem.name.capitalized) Row",
+                       isOn: Binding(get: { session.isStemShown(stem) }, set: { _ in session.toggleShownStem(stem) }))
+            }
         }
     }
 
@@ -1246,7 +1253,7 @@ struct LaneHeaders: View {
                 .overlay(alignment: .top) { Divider() }
             // In the rows' order, keyed by lane: a header moves with its
             // lane rather than being renamed.
-            LaneRowsLayout(expanded: order.map { session.expandedLanes.contains($0) }) {
+            LaneRowsLayout(expanded: order.map { session.expandedLanes.contains($0) }, stems: session.shownStems.count) {
                 ForEach(order, id: \.self) { lane in
                     laneHeader(lane)
                 }
@@ -1309,7 +1316,7 @@ struct LaneHeaders: View {
     private func laneHeader(_ lane: Int) -> some View {
         let state = session.document.lanes[lane]
         let expanded = session.expandedLanes.contains(lane)
-        LaneRowLayout(expanded: expanded) {
+        LaneRowLayout(expanded: expanded, stems: session.shownStems.count) {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 3) {
@@ -1349,7 +1356,7 @@ struct LaneHeaders: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .overlay(alignment: .top) { Divider() }
             if expanded {
-                ForEach(Stem.allCases, id: \.self) { stem in
+                ForEach(session.shownStems, id: \.self) { stem in
                     // The stem's own mute and solo, for every clip on the
                     // lane; solo across the mix, as the lane's own is.
                     HStack(spacing: 3) {
@@ -1385,13 +1392,15 @@ struct LaneHeaders: View {
 /// lanes (LaneGeometry), out of the height the column offers.
 struct LaneRowsLayout: Layout {
     let expanded: [Bool]
+    /// How many stem rows an expanded lane shows.
+    var stems = Stem.allCases.count
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded)
+        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded, stems: stems)
         var y = bounds.minY
         for (index, subview) in subviews.enumerated() where index < heights.count {
             let height = CGFloat(heights[index])
@@ -1405,6 +1414,8 @@ struct LaneRowsLayout: Layout {
 /// stem under it, as the timeline's rows (LaneGeometry.rows).
 struct LaneRowLayout: Layout {
     let expanded: Bool
+    /// How many stem rows it has under the lane's own.
+    var stems = Stem.allCases.count
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -1415,7 +1426,7 @@ struct LaneRowLayout: Layout {
             subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
             return
         }
-        let rows = LaneGeometry.rows(laneHeight: Double(bounds.height))
+        let rows = LaneGeometry.rows(laneHeight: Double(bounds.height), stems: stems)
         let clip = CGFloat(rows.clip), stem = CGFloat(rows.stem)
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: clip))
         for (index, subview) in subviews.dropFirst().enumerated() {

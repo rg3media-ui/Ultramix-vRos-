@@ -146,6 +146,48 @@ final class MixSession {
         prepareExpandedStems()
     }
 
+    /// Which stems an expanded lane has a row for, in the stems' own order:
+    /// all four, or the ones switched on in the bar above the ruler. Never
+    /// empty - the last one switched off folds the lanes instead. View
+    /// state, like `expandedLanes`.
+    private(set) var shownStems: [Stem] = Stem.allCases
+
+    /// Whether a stem's rows are on screen: some lane is expanded and the
+    /// stem is among those shown.
+    func isStemShown(_ stem: Stem) -> Bool {
+        !expandedLanes.isEmpty && shownStems.contains(stem)
+    }
+
+    /// One of the bar's stem buttons. With no lane expanded it opens every
+    /// lane that holds a clip to that stem alone - "show me the vocals".
+    /// With lanes open it adds the stem's row to them or takes it away, and
+    /// taking the last one away folds the lanes.
+    func toggleShownStem(_ stem: Stem) {
+        if expandedLanes.isEmpty {
+            shownStems = [stem]
+            let used = Set(document.clips.map(\.lane))
+            expandedLanes = used.isEmpty ? Set(0..<document.laneCount) : used
+        } else if shownStems.contains(stem) {
+            let rest = shownStems.filter { $0 != stem }
+            if rest.isEmpty {
+                expandedLanes = []
+                shownStems = Stem.allCases
+            } else {
+                shownStems = rest
+            }
+        } else {
+            shownStems = Stem.allCases.filter { shownStems.contains($0) || $0 == stem }
+        }
+        // A row that is gone cannot stay picked.
+        if let part = selectedPart, !isStemShown(part) { selectedPart = nil }
+        prepareExpandedStems()
+    }
+
+    /// Every stem row again, on the lanes that are open.
+    func showAllStems() {
+        shownStems = Stem.allCases
+    }
+
     /// The stems' waveforms of the separated songs on the expanded lanes.
     private func prepareExpandedStems() {
         let tracks = document.clips.filter { expandedLanes.contains($0.lane) }.map(\.trackID)

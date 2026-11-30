@@ -104,6 +104,9 @@ struct TimelineLayout {
     var laneOrder: [Int] = Array(0..<Clip.defaultLanes)
     /// The lanes shown with a row per stem under each clip (LaneGeometry).
     var expanded: Set<Int> = []
+    /// Which stems an expanded lane has a row for, top to bottom: all four,
+    /// or the ones switched on in the bar above the ruler. Never empty.
+    var stems: [Stem] = Stem.allCases
     var tempoHeight: CGFloat = TimelineLayout.tempoOpenHeight
 
     /// Where the clip lanes begin.
@@ -115,7 +118,7 @@ struct TimelineLayout {
     /// Each row's height, top to bottom.
     private var heights: [CGFloat] {
         LaneGeometry.heights(total: Double(size.height - lanesTop - Self.addLaneHeight),
-                             expanded: laneOrder.map { expanded.contains($0) })
+                             expanded: laneOrder.map { expanded.contains($0) }, stems: stems.count)
             .map { CGFloat($0) }
     }
 
@@ -156,17 +159,22 @@ struct TimelineLayout {
     func rowRect(_ lane: Int, part: Stem?) -> CGRect {
         let rect = laneRect(lane)
         guard expanded.contains(lane) else { return rect }
-        let rows = LaneGeometry.rows(laneHeight: Double(rect.height))
+        let rows = LaneGeometry.rows(laneHeight: Double(rect.height), stems: stems.count)
         let clip = CGFloat(rows.clip), stem = CGFloat(rows.stem)
         guard let part else { return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: clip) }
-        return CGRect(x: rect.minX, y: rect.minY + clip + CGFloat(part.rawValue) * stem, width: rect.width, height: stem)
+        // A stem whose row is switched off has none: an empty box at the
+        // lane's foot, which nothing is drawn in and no click lands on.
+        guard let row = stems.firstIndex(of: part) else {
+            return CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 0)
+        }
+        return CGRect(x: rect.minX, y: rect.minY + clip + CGFloat(row) * stem, width: rect.width, height: stem)
     }
 
     /// The stem whose row holds `y` in an expanded lane; nil in the clip's
     /// row, or in a lane that is not expanded.
     func part(atY y: CGFloat, lane: Int) -> Stem? {
         guard expanded.contains(lane) else { return nil }
-        return Stem.allCases.first { rowRect(lane, part: $0).minY <= y && y < rowRect(lane, part: $0).maxY }
+        return stems.first { rowRect(lane, part: $0).minY <= y && y < rowRect(lane, part: $0).maxY }
     }
 
     func x(_ beat: Double) -> CGFloat {
