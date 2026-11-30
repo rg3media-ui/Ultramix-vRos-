@@ -1,0 +1,85 @@
+//
+//  StemFocus.swift
+//  Ultramix
+//
+//  Stem Focus: a stem pushed up takes the room from the others, as Virtual
+//  DJ's EZ Remix does. Push the vocals up and the drums, bass and the rest
+//  go down with it; push the vocals and the drums up and the bass and the
+//  rest go down. Pushed down, a stem only goes down itself.
+//
+//  It is worked out when the mix is played, not written into the mix: each
+//  stem plays its own curve, and a stem that is not pushed up at that
+//  moment plays it lowered by `duckPerDB` for every dB the most pushed-up
+//  stem is above untouched. The points stay exactly as they were drawn -
+//  moving one moves the ducking with it, and switching Focus off brings
+//  back what the points alone say. The rows draw the curves as they play,
+//  so the others' lines can be seen going down.
+//
+
+import Foundation
+
+nonisolated enum StemFocus {
+    static let storageKey = "stemFocus"
+
+    /// On until it is switched off.
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: storageKey) }
+    }
+
+    /// How far the other stems go down for each dB one is pushed up: +3 dB
+    /// takes them down 12, +10 all but silences them.
+    static let duckPerDB = 4.0
+    /// Less than this above untouched is not a push.
+    static let threshold = 0.1
+    /// The finest the ducking follows a curve between its points, in beats.
+    static let step = 0.25
+}
+
+nonisolated extension ClipParts {
+    /// The stems as they play under Stem Focus (see the top of this file):
+    /// the ones a pushed-up stem ducks get a volume curve that is their own
+    /// lowered by the ducking; the others are as they are. Muted stems push
+    /// nothing. Unchanged when no stem is pushed up anywhere.
+    func focused() -> ClipParts {
+        let rest = AutomationKind.volume.restValue
+        let curves = Stem.allCases.map { AutomationCurve(kind: .volume, automation: self[$0].automation) }
+        let pushers = Stem.allCases.filter { stem in
+            !self[stem].muted && curves[stem.rawValue].points.contains { $0.value > rest + StemFocus.threshold }
+        }
+        guard !pushers.isEmpty else { return self }
+
+        // Where the curves turn, and enough in between that the ducking -
+        // the largest of the pushes - is followed where they cross.
+        let turns = Array(Set(curves.flatMap { $0.points.map(\.beat) })).sorted()
+        var beats: [Double] = []
+        for (a, b) in zip(turns, turns.dropFirst()) {
+            let steps = max(1, min(64, Int(((b - a) / StemFocus.step).rounded(.up))))
+            for k in 0..<steps { beats.append(a + (b - a) * Double(k) / Double(steps)) }
+        }
+        if let last = turns.last { beats.append(last) }
+
+        func push(_ stem: Stem, _ beat: Double) -> Double {
+            max(0, curves[stem.rawValue].value(at: beat) - rest)
+        }
+        var result = self
+        for stem in Stem.allCases {
+            var ducked = false
+            let nodes = beats.map { beat -> AutomationNode in
+                let own = curves[stem.rawValue].value(at: beat)
+                guard push(stem, beat) <= StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
+                let most = pushers.filter { $0 != stem }.map { push($0, beat) }.max() ?? 0
+                guard most > StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
+                ducked = true
+                let value = own <= Automation.silenceDB ? own
+                    : max(Automation.silenceDB, own - StemFocus.duckPerDB * most)
+                return AutomationNode(beat: beat, value: value)
+            }
+            guard ducked else { continue }
+            // The volume as it plays; its gestures are folded into it.
+            result[stem].automation.gestures.removeAll { $0.kind == .volume }
+            result[stem].automation.setNodes(.volume, nodes)
+        }
+        return result
+    }
+}

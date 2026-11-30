@@ -83,6 +83,13 @@ struct TimelineBar: View {
                     .help("Show or hide the \(stem.name) row under every clip. Whatever the tool on the left draws - volume, pan, a filter - is drawn on that stem alone in its row. The first one switched on opens the lanes; the last one switched off folds them.")
                     .accessibilityLabel("\(stem.name.capitalized) rows")
                 }
+                Toggle(isOn: Binding(get: { session.stemFocus }, set: { session.stemFocus = $0 })) {
+                    Text(compact ? "F" : "Focus").fixedSize()
+                }
+                .toggleStyle(.button)
+                .padding(.leading, 4)
+                .help("Stem Focus: push a stem's level up and the stems that are not pushed up go down with it - 4 dB for every dB - as in Virtual DJ's EZ Remix. Push the vocals up and the drums, bass and other drop; push vocals and drums up and only bass and other drop. Pushing a stem down only lowers that stem. Your points stay as you drew them.")
+                .accessibilityLabel("Stem Focus")
             }
 
             Divider().frame(height: 16)
@@ -107,6 +114,27 @@ struct TimelineBar: View {
             .toggleStyle(.button)
             .help("Auto Mix: a track dropped or dragged over the end of another gets its transition at once - from where it was put to where the other ends - in the style chosen under Transition, and the transition follows the track when it is moved. Off: nothing is written until you apply one.")
             .accessibilityLabel("Auto Mix")
+            // What Auto Mix writes: how long, and which style - the stem
+            // styles among them, for a stem mix on every drop.
+            Menu {
+                Section("Length") {
+                    ForEach(AutoMix.lengths, id: \.self) { beats in
+                        Toggle(AutoMix.lengthTitle(beats), isOn: Binding(
+                            get: { session.autoMixBeats == beats }, set: { if $0 { session.autoMixBeats = beats } }))
+                    }
+                }
+                Section("Style") {
+                    ForEach(TransitionStyle.allCases) { style in
+                        Toggle(style.title, isOn: Binding(
+                            get: { session.transitionStyle == style }, set: { if $0 { session.transitionStyle = style } }))
+                    }
+                }
+            } label: {
+                Text(compact ? "" : "\(session.transitionStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Auto Mix length - the whole overlap, or its last 8, 16, 32 or 64 beats - and the style it writes. Bass Swap, Vocal Handoff and Stem Blend mix with the stems.")
 
             Spacer(minLength: 8)
 

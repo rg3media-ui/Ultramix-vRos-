@@ -77,14 +77,17 @@ nonisolated struct LanePlan: Sendable {
     /// - Parameter part: the stem whose rows these are; nil for the lane.
     /// - Parameter automation: what a clip plays. Its own, except where the
     ///   timeline shows a gesture that is still being dragged out.
-    init(document: MixDocument, lane: Int, grids: GridLookup, part: Stem? = nil,
+    /// - Parameter focus: a stem's curve as Stem Focus plays it, the others'
+    ///   pushes ducking it (StemFocus.swift).
+    init(document: MixDocument, lane: Int, grids: GridLookup, part: Stem? = nil, focus: Bool = false,
          automation: (Clip) -> ClipAutomation = { $0.automation }) {
         volumeReference = part == nil ? 1 : Automation.gain(dB: AutomationKind.volume.restValue)
         var regions: [AutomationKind: [LaneCurve.Region]] = [:]
         for clip in document.clips where clip.lane == lane {
             guard let grid = grids(clip.trackID) else { continue }
             let shape = ClipGeometry(clip: clip, grid: grid)
-            let drawn = part.map { clip.parts[$0].automation } ?? automation(clip)
+            let parts = focus ? document.playedParts(clip).focused() : clip.parts
+            let drawn = part.map { parts[$0].automation } ?? automation(clip)
             for kind in AutomationKind.allCases {
                 regions[kind, default: []].append(LaneCurve.Region(
                     start: shape.start, end: shape.end, anchor: Double(clip.anchorBeat),
@@ -149,7 +152,8 @@ nonisolated final class RenderPlan: @unchecked Sendable {
     init(document: MixDocument, grids: GridLookup, audio: (UUID) -> AudioFrames?, generation: Int,
          gainDB: (Clip) -> Double = { $0.gainDB },
          shiftedAudio: (UUID, PitchShift) -> AudioFrames? = { _, _ in nil },
-         stemAudio: (UUID, PitchShift) -> StemAudio? = { _, _ in nil }) {
+         stemAudio: (UUID, PitchShift) -> StemAudio? = { _, _ in nil },
+         stemFocus: Bool = StemFocus.isOn) {
         self.generation = generation
         let tempo = document.tempoMap(grids)
         self.tempo = tempo
@@ -172,8 +176,10 @@ nonisolated final class RenderPlan: @unchecked Sendable {
                 outOfRange.insert(clip.id)
             }
             var gain = Float(Automation.gain(dB: gainDB(clip)))
-            // Its stems with the lane's stem switches on top.
-            let played = document.playedParts(clip)
+            // Its stems with the lane's stem switches on top - and, with
+            // Stem Focus on, the others ducked under a stem pushed up.
+            let switched = document.playedParts(clip)
+            let played = stemFocus ? switched.focused() : switched
             // What the clip plays: the song (nil), or a mix of its stems, on
             // the lane (part nil) or on a stem's bus.
             var voices: [(stems: StemMix?, part: Stem?)] = [(nil, nil)]
@@ -228,7 +234,7 @@ nonisolated final class RenderPlan: @unchecked Sendable {
         // have is never in the lane mask.
         lanes = (0..<Clip.maxLanes).map { LanePlan(document: document, lane: $0, grids: grids) }
         partLanes = (0..<Clip.maxLanes).map { lane in
-            Stem.allCases.map { LanePlan(document: document, lane: lane, grids: grids, part: $0) }
+            Stem.allCases.map { LanePlan(document: document, lane: lane, grids: grids, part: $0, focus: stemFocus) }
         }
         endFrame = frame(document.endBeat(grids))
         memos = .allocate(capacity: max(1, segments.count))

@@ -273,6 +273,13 @@ struct ClipInspector: View {
                 .help("\(preset.title) for the last \(beats) beats of this clip, up to its last bar line that sounds")
         }
         .disabled(clip.locked)
+        // A stretch marked on this clip: the preset over exactly that.
+        if let range = session.activeRange, range.clip == clip.id, preset != .full {
+            Button("On Selection (\(Int(range.length)) beats)") { session.applyStemPresetToRange(preset) }
+                .frame(maxWidth: .infinity)
+                .disabled(clip.locked)
+                .help("\(preset.title) over the stretch marked on the clip; the beat count above does not apply")
+        }
         let intro = session.document.stemPreset(on: clip, side: .intro)
         let outro = session.document.stemPreset(on: clip, side: .outro)
         LabeledContent("Now") {

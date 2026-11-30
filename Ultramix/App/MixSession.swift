@@ -52,6 +52,11 @@ final class MixSession {
     var autoMix: Bool = AutoMix.isOn {
         didSet { AutoMix.isOn = autoMix }
     }
+    /// How long Auto Mix's transitions run: the whole overlap (0) or its
+    /// last so many beats. Remembered on this Mac.
+    var autoMixBeats: Int = AutoMix.maxBeats {
+        didSet { AutoMix.maxBeats = autoMixBeats }
+    }
 
     /// Writes the transitions of clips just added, moved or trimmed again
     /// (`MixDocument.remix`); `before` is the mix as it was before the
@@ -60,10 +65,13 @@ final class MixSession {
     func remix(_ ids: Set<UUID>, from before: MixDocument) {
         guard autoMix, !isLive, !ids.isEmpty else { return }
         let style = transitionStyle
+        let beats = autoMixBeats
         let grids = grids
-        perform(undoable: false, quiet: true) { $0.remix(ids, from: before, style: style, grids: grids) }
-        // A bass swap moves the bass stems, so its songs are separated.
-        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style == .bassSwap } }) {
+        perform(undoable: false, quiet: true) {
+            $0.remix(ids, from: before, style: style, maxBeats: beats, grids: grids)
+        }
+        // A stem style moves stems, so its songs are separated.
+        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
             separateForStemSwitches()
         }
     }
@@ -207,6 +215,28 @@ final class MixSession {
     /// Every stem row again, on the lanes that are open.
     func showAllStems() {
         shownStems = Stem.allCases
+    }
+
+    /// Each lane's own size, by lane, set by dragging its lower edge on the
+    /// timeline (LaneGeometry); none set is every lane alike. View state.
+    var laneScales: [Int: Double] = [:]
+    /// How big the stem rows are against the clip's row, from the Show Lane
+    /// menu. View state.
+    var stemScale: Double = 1
+
+    /// Stem Focus (StemFocus.swift): a stem pushed up ducks the others as
+    /// the mix plays. Remembered on this Mac; the plan is rebuilt at once.
+    var stemFocus: Bool = StemFocus.isOn {
+        didSet {
+            StemFocus.isOn = stemFocus
+            rebuild()
+        }
+    }
+
+    /// Every lane back to the same size, and the stem rows to medium.
+    func resetLaneHeights() {
+        laneScales = [:]
+        stemScale = 1
     }
 
     /// The stems' waveforms of the separated songs on the expanded lanes.
@@ -662,6 +692,128 @@ final class MixSession {
     /// The snap to go back to when snapping to beats is switched off again.
     @ObservationIgnored private var snapBeforeFree: MoveMode = .full
 
+    /// The automation points selected on the timeline. Here rather than in
+    /// the view so Copy, Cut and Paste in the menu bar can reach them.
+    var pointSelection: AutomationSelection?
+    /// Points copied last (PointEdit.swift).
+    private(set) var pointClipboard: PointClipboard?
+    /// Which was copied last, a stretch of clip or points: Paste puts that.
+    private enum Copied { case clip, points }
+    @ObservationIgnored private var lastCopied: Copied = .clip
+
+    private var hasPoints: Bool { !(pointSelection?.isEmpty ?? true) }
+
+    /// ⌘C: the selected points if there are any, else the marked stretch
+    /// or the selected clip.
+    func copy() {
+        if hasPoints, let selection = pointSelection {
+            pointClipboard = document.copiedPoints(selection)
+            lastCopied = .points
+        } else if copyRange() {
+            lastCopied = .clip
+        }
+    }
+
+    func cut() {
+        if hasPoints, let selection = pointSelection {
+            copy()
+            deleteAutomation(selection)
+            pointSelection = nil
+        } else {
+            cutRange()
+            lastCopied = .clip
+        }
+    }
+
+    /// ⌘V: what was copied last, at the playhead.
+    func paste() {
+        if lastCopied == .points { pastePoints() } else { pasteClipboard() }
+    }
+
+    var canPasteAnything: Bool { lastCopied == .points ? pointClipboard != nil : clipboard != nil }
+
+    /// Copied points onto the clip at the playhead: the selected clip if it
+    /// is there, else the clip under the playhead on the lane they came
+    /// from, else on any lane. They are selected afterwards, to be moved.
+    func pastePoints() {
+        guard let board = pointClipboard else { return }
+        let playhead = playheadBeat()
+        let grids = grids
+        let under = document.clips.filter { clip in
+            document.geometry(clip, grids).map { $0.start <= playhead && playhead < $0.end } ?? false
+        }
+        guard let target = under.first(where: { selection.contains($0.id) })
+            ?? under.first(where: { $0.lane == board.lane }) ?? under.first else {
+            message = "Put the playhead over a clip to paste the points there."
+            return
+        }
+        var pasted: AutomationSelection?
+        perform { pasted = try $0.pastePoints(board, into: target.id, atBeat: playhead, grids: grids) }
+        guard let pasted else { return }
+        pointSelection = pasted
+        selection = [target.id]
+        // Where they show: their kind's lane, their stem's row.
+        if let part = board.part, !isStemShown(part) { toggleShownStem(part) }
+        if board.part != nil, !expandedLanes.contains(target.lane) { setLaneExpanded(target.lane, true) }
+        if tool != .clips || board.part == nil || board.kind != .volume {
+            tool = TimelineTool.allCases.first { $0.kind == board.kind } ?? tool
+        }
+    }
+
+    /// A value typed in for points: `point` alone, or every selected point
+    /// when it is one of several selected.
+    func setPointValue(_ value: Double, for point: NodeReadout) {
+        var target = AutomationSelection(kind: point.kind, part: point.part, nodes: [point.clip: [point.node]])
+        if let picked = pointSelection, picked.kind == point.kind, picked.part == point.part,
+           picked.contains(point.node, clip: point.clip) {
+            target = picked
+        }
+        var result: AutomationSelection?
+        perform { result = $0.setPointValues(target, to: value) }
+        if let result, target == pointSelection { pointSelection = result }
+    }
+
+    /// A stem preset over the marked stretch (PointEdit.swift); its lane is
+    /// opened to the stem rows, where it shows.
+    func applyStemPresetToRange(_ preset: StemPreset) {
+        guard let range = activeRange else { return }
+        let grids = grids
+        perform { try $0.applyStemPreset(preset, over: range, grids: grids) }
+        separateForStemSwitches()
+        if let lane = document.clips.first(where: { $0.id == range.clip })?.lane, !expandedLanes.contains(lane) {
+            setLaneExpanded(lane, true)
+        }
+    }
+
+    /// A filter sweep over the marked stretch, and that filter's lane shown.
+    func applyFilterSweepToRange(_ sweep: FilterSweep, closing: Bool) {
+        guard let range = activeRange else { return }
+        let grids = grids
+        perform { try $0.applyFilterSweep(sweep, closing: closing, over: range, grids: grids) }
+        tool = sweep == .highPass ? .highPass : .lowPass
+    }
+
+    /// Where [ and ] go: the starts of the transition bars, or, with none,
+    /// the starts of the clips - in order, each once.
+    var jumpPoints: [Double] {
+        let grids = grids
+        let marks = document.placedMarks(grids).map(\.start)
+        let points = marks.isEmpty ? document.clips.compactMap { document.geometry($0, grids)?.start } : marks
+        return Array(Set(points.map { ($0 * 1000).rounded() / 1000 })).sorted()
+    }
+
+    /// The playhead to the next transition (`direction` 1) or the one before
+    /// (-1). Returns where it went, nil when there is none that way.
+    @discardableResult
+    func jump(_ direction: Int) -> Double? {
+        let here = playheadBeat()
+        let points = jumpPoints
+        let target = direction > 0 ? points.first { $0 > here + 0.01 } : points.last { $0 < here - 0.01 }
+        guard let target else { return nil }
+        seek(toBeat: max(0, target))
+        return target
+    }
+
     /// The marked stretch as it can be used: on whole beats, inside its
     /// clip. Nil when nothing is marked or its clip is gone.
     var activeRange: ClipRange? {
@@ -703,6 +855,7 @@ final class MixSession {
         guard let range = copyTarget else { return false }
         do {
             clipboard = try document.copied(range, grids: grids)
+            lastCopied = .clip
             return true
         } catch {
             message = error.localizedDescription
@@ -885,13 +1038,13 @@ final class MixSession {
         let grids = grids
         if let mark = selectedMark {
             perform { try $0.apply(.preset(chosen), toMark: mark, grids: grids) }
-            if chosen == .bassSwap { separateForStemSwitches() }
+            if chosen.usesStems { separateForStemSwitches() }
             return
         }
         let ids = selection.isEmpty ? nil : selection
         perform { try $0.autoCrossfade(ids, style: chosen, grids: grids) }
         // A bass swap moves the bass stems, so its songs are separated.
-        if chosen == .bassSwap { separateForStemSwitches() }
+        if chosen.usesStems { separateForStemSwitches() }
     }
 
     // MARK: - Transition bars
@@ -903,7 +1056,7 @@ final class MixSession {
         let grids = grids
         var added: MarkRef?
         perform { added = try $0.addMark(from: start, to: end, style: style, grids: grids) }
-        if style == .bassSwap { separateForStemSwitches() }
+        if style.usesStems { separateForStemSwitches() }
         if let added {
             selection = []
             selectedMark = added
@@ -930,7 +1083,7 @@ final class MixSession {
         if case .preset(let style) = choice { transitionStyle = style }
         let grids = grids
         perform { try $0.apply(choice, toMark: mark, grids: grids) }
-        if choice == .preset(.bassSwap) { separateForStemSwitches() }
+        if case .preset(let style) = choice, style.usesStems { separateForStemSwitches() }
     }
 
     func removeSelectedMark() {

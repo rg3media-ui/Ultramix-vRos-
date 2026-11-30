@@ -176,9 +176,9 @@ nonisolated extension MixDocument {
         let (oldStart, oldEnd) = (anchor + mark.start, anchor + mark.end)
         if let old = self.transition(over: oldStart, oldEnd, grids: grids) {
             for id in [old.outgoing, old.incoming] { clearAutomation(clip: id, from: oldStart, to: oldEnd) }
-            // A bass swap's stem points go with the range they were on.
-            if mark.style == .bassSwap {
-                writeBassSwap(outgoing: old.outgoing, incoming: old.incoming, from: oldStart, to: oldEnd, on: false)
+            // A stem style's points go with the range they were on.
+            if let style = mark.style, style.usesStems {
+                writeStemMoves(style, outgoing: old.outgoing, incoming: old.incoming, from: oldStart, to: oldEnd, on: false)
             }
         }
         let choice = mark.choice ?? .preset(currentStyle)
@@ -205,12 +205,12 @@ nonisolated extension MixDocument {
         guard let (i, k) = locate(ref) else { throw EditError("That transition is gone.") }
         let anchor = Double(clips[i].anchorBeat)
         let mark = clips[i].automation.transitions[k]
-        // What a bass swap wrote on the bass stems goes before the bar is
-        // given another style; a bass swap again writes it anew.
-        if mark.style == .bassSwap,
+        // What a stem style wrote on the stems goes before the bar is given
+        // another style; a stem style again writes its own anew.
+        if let style = mark.style, style.usesStems,
            let old = transition(over: anchor + mark.start, anchor + mark.end, grids: grids) {
-            writeBassSwap(outgoing: old.outgoing, incoming: old.incoming,
-                          from: anchor + mark.start, to: anchor + mark.end, on: false)
+            writeStemMoves(style, outgoing: old.outgoing, incoming: old.incoming,
+                           from: anchor + mark.start, to: anchor + mark.end, on: false)
         }
         switch choice {
         case .preset(let style):
@@ -233,8 +233,8 @@ nonisolated extension MixDocument {
         let anchor = Double(clips[i].anchorBeat)
         let mark = clips[i].automation.transitions.remove(at: k)
         let (start, end) = (anchor + mark.start, anchor + mark.end)
-        if mark.style == .bassSwap, let old = transition(over: start, end, grids: grids) {
-            writeBassSwap(outgoing: old.outgoing, incoming: old.incoming, from: start, to: end, on: false)
+        if let style = mark.style, style.usesStems, let old = transition(over: start, end, grids: grids) {
+            writeStemMoves(style, outgoing: old.outgoing, incoming: old.incoming, from: start, to: end, on: false)
         }
         for clip in clips {
             guard let shape = geometry(clip, grids), shape.end > start, shape.start < end else { continue }
@@ -270,8 +270,8 @@ nonisolated extension MixDocument {
     private mutating func write(_ choice: TransitionChoice, _ transition: Transition, from start: Double, to end: Double) {
         apply(choice.moves, clip: transition.outgoing, from: start, to: end, incoming: false)
         apply(choice.moves, clip: transition.incoming, from: start, to: end, incoming: true)
-        if choice == .preset(.bassSwap) {
-            writeBassSwap(outgoing: transition.outgoing, incoming: transition.incoming, from: start, to: end, on: true)
+        if case .preset(let style) = choice, style.usesStems {
+            writeStemMoves(style, outgoing: transition.outgoing, incoming: transition.incoming, from: start, to: end, on: true)
         }
     }
 

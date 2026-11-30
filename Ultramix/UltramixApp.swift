@@ -219,15 +219,15 @@ struct MixCommands: Commands {
         // cannot share ⌘C.
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") {
-                if Self.typing { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) } else { session?.cutRange() }
+                if Self.typing { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) } else { session?.cut() }
             }
             .keyboardShortcut("x")
             Button("Copy") {
-                if Self.typing { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) } else { session?.copyRange() }
+                if Self.typing { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) } else { session?.copy() }
             }
             .keyboardShortcut("c")
             Button("Paste") {
-                if Self.typing { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) } else { session?.pasteClipboard() }
+                if Self.typing { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) } else { session?.paste() }
             }
             .keyboardShortcut("v")
             Button("Select All") {

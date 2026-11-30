@@ -48,7 +48,14 @@ nonisolated extension MixDocument {
     /// of this file. Locked clips keep their automation, as in every
     /// transition; a transition between two clips that are not in `ids` is
     /// not touched.
-    mutating func remix(_ ids: Set<UUID>, from before: MixDocument, style: TransitionStyle, grids: GridLookup) {
+    ///
+    /// - Parameter maxBeats: the longest a transition is written, 0 for the
+    ///   whole overlap. A record dropped far back over another then mixes
+    ///   over the last `maxBeats` of the overlap only, and is held silent
+    ///   until that begins - two records at full level for a minute is not
+    ///   a mix.
+    mutating func remix(_ ids: Set<UUID>, from before: MixDocument, style: TransitionStyle,
+                        maxBeats: Int = 0, grids: GridLookup) {
         func involved(_ transition: Transition) -> Bool {
             ids.contains(transition.outgoing) || ids.contains(transition.incoming)
         }
@@ -68,12 +75,16 @@ nonisolated extension MixDocument {
                 let (start, end) = (bar.start + shift, bar.end + shift)
                 clearAutomation(clip: id, from: start, to: end)
                 let anchor = Double(clips[now].anchorBeat)
-                if bar.mark.style == .bassSwap {
+                if let stems = bar.mark.style, stems.usesStems {
+                    clearStemMoves(stems, clip: id, from: start, to: end)
+                }
+                // A shortened transition held the incoming record silent from
+                // where it begins to where its bar does: that goes too.
+                if id == old.incoming, bar.start > old.start + 1e-6 {
                     let margin = Self.crossfadeGuard + 1e-9
-                    let bass = clips[now].parts[.bass].automation.volume.filter {
-                        $0.beat < start - anchor - margin || $0.beat > end - anchor + margin
-                    }
-                    clips[now].parts[.bass].automation.setNodes(.volume, bass)
+                    let (low, high) = (old.start + shift - anchor - margin, start - anchor + margin)
+                    let volume = clips[now].automation.volume.filter { $0.beat < low || $0.beat > high }
+                    clips[now].automation.setNodes(.volume, volume)
                 }
                 clips[now].automation.transitions.removeAll {
                     anchor + $0.end > start + 1e-6 && anchor + $0.start < end - 1e-6
@@ -82,14 +93,29 @@ nonisolated extension MixDocument {
         }
 
         // And is written over the overlaps there are now.
-        for transition in transitions(grids) where involved(transition) {
-            guard editable(transition.outgoing) != nil || editable(transition.incoming) != nil else { continue }
-            let choice = kept[Pair(outgoing: transition.outgoing, incoming: transition.incoming)] ?? .preset(style)
+        for overlap in transitions(grids) where involved(overlap) {
+            guard editable(overlap.outgoing) != nil || editable(overlap.incoming) != nil else { continue }
+            let choice = kept[Pair(outgoing: overlap.outgoing, incoming: overlap.incoming)] ?? .preset(style)
+            // Over the whole overlap, or its last `maxBeats`.
+            let start = maxBeats > 0 ? max(overlap.start, overlap.end - Double(maxBeats)) : overlap.start
+            let transition = Transition(outgoing: overlap.outgoing, incoming: overlap.incoming,
+                                        outgoingLane: overlap.outgoingLane, incomingLane: overlap.incomingLane,
+                                        start: start, end: overlap.end)
             apply(choice.moves, clip: transition.outgoing, from: transition.start, to: transition.end, incoming: false)
             apply(choice.moves, clip: transition.incoming, from: transition.start, to: transition.end, incoming: true)
-            if choice == .preset(.bassSwap) {
-                writeBassSwap(outgoing: transition.outgoing, incoming: transition.incoming,
-                              from: transition.start, to: transition.end, on: true)
+            if case .preset(let preset) = choice, preset.usesStems {
+                writeStemMoves(preset, outgoing: transition.outgoing, incoming: transition.incoming,
+                               from: transition.start, to: transition.end, on: true)
+            }
+            // Shortened: the incoming record waits, silent, until it begins.
+            if start > overlap.start + 1e-6, let i = editable(overlap.incoming) {
+                let anchor = Double(clips[i].anchorBeat)
+                let margin = Self.crossfadeGuard + 1e-9
+                let (low, high) = (overlap.start - anchor - margin, start - anchor - 1e-9)
+                let volume = clips[i].automation.volume.filter { $0.beat < low || $0.beat > high }
+                clips[i].automation.setNodes(.volume, [
+                    AutomationNode(beat: overlap.start - anchor, value: Automation.silenceDB),
+                ] + volume)
             }
             switch choice {
             case .preset(let preset):
@@ -114,5 +140,22 @@ nonisolated enum AutoMix {
     static var isOn: Bool {
         get { UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: storageKey) }
+    }
+
+    /// The longest an automatic transition runs, in beats; 0 is the whole
+    /// overlap - from where the record was dropped, as MixMeister did.
+    static let lengths = [0, 8, 16, 32, 64]
+    static let lengthKey = "autoMixBeats"
+
+    static var maxBeats: Int {
+        get {
+            let stored = UserDefaults.standard.integer(forKey: lengthKey)
+            return lengths.contains(stored) ? stored : 0
+        }
+        set { UserDefaults.standard.set(newValue, forKey: lengthKey) }
+    }
+
+    static func lengthTitle(_ beats: Int) -> String {
+        beats == 0 ? "Whole Overlap" : "Last \(beats) Beats"
     }
 }

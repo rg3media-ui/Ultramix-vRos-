@@ -52,7 +52,17 @@ struct TimelinePanel: View {
     @State private var viewportWidth: CGFloat = 800
     @State private var drag: DragState?
     @State private var draft: DraftGesture?
-    @State private var automationSelection: AutomationSelection?
+    /// The selected points - the session's, so the menu bar's Copy, Cut
+    /// and Paste act on them.
+    private var automationSelection: AutomationSelection? {
+        get { session.pointSelection }
+        nonmutating set { session.pointSelection = newValue }
+    }
+    /// The point under the pointer, for its right-click menu.
+    @State private var hoveredPoint: NodeReadout?
+    /// The point whose value is being typed in, and the text so far.
+    @State private var valueEdit: NodeReadout?
+    @State private var valueDraft = ""
     @State private var marquee: CGRect?
     /// A transition bar being drawn in the strip, in timeline beats.
     @State private var draftMark: ClosedRange<Double>?
@@ -94,6 +104,8 @@ struct TimelinePanel: View {
         /// playhead there, a drag marks a stretch of the clip from `start`
         /// (RangeEdit.swift).
         case pendingRange(id: UUID, start: Double)
+        /// Dragging a lane's lower edge: its height as the drag began.
+        case laneEdge(lane: Int, startHeight: CGFloat, startY: CGFloat)
         case range(id: UUID, start: Double)
         case trim(id: UUID, edge: ClipEdge, started: Bool)
         case tempo(id: UUID, origin: Double, startY: CGFloat, started: Bool)
@@ -141,7 +153,8 @@ struct TimelinePanel: View {
             GeometryReader { geometry in
                 let layout = TimelineLayout(pixelsPerBeat: pixelsPerBeat, scrollX: scrollX, size: geometry.size,
                                             laneOrder: heldOrder ?? session.laneOrder, expanded: session.expandedLanes,
-                                            stems: session.shownStems,
+                                            stems: session.shownStems, laneScales: session.laneScales,
+                                            stemScale: session.stemScale,
                                             tempoHeight: tempoFolded ? TimelineLayout.tempoFoldedHeight
                                                                      : TimelineLayout.tempoOpenHeight)
                 let snapshot = TimelineSnapshot(session: session, library: library, tool: tool, draft: draft,
@@ -258,11 +271,32 @@ struct TimelinePanel: View {
             return scroll(direction, page: press.modifiers.contains(.shift))
         }
         .onChange(of: tool) {
-            automationSelection = nil
+            // Points of another kind than the lane now shown are let go of;
+            // points just pasted, which brought their lane up, are kept. In
+            // the clip tool a stem row's volume points still show.
+            if let picked = automationSelection {
+                let shown = tool.kind == picked.kind || (tool == .clips && picked.kind == .volume && picked.part != nil)
+                if !shown { automationSelection = nil }
+            }
             marquee = nil
         }
         .onChange(of: tool) {
             if tool != .clips { lastAutomationTool = tool }
+        }
+        // The point whose value is typed in: the field opens on what it is.
+        .alert("Set Value", isPresented: Binding(get: { valueEdit != nil }, set: { if !$0 { valueEdit = nil } })) {
+            TextField("Value", text: $valueDraft)
+            Button("Set") { commitValue() }
+            Button("Cancel", role: .cancel) { valueEdit = nil }
+        } message: {
+            Text(valueHint)
+        }
+        // [ and ]: the playhead to the previous or next transition, kept in
+        // view - every mix point auditioned in turn, without scrolling.
+        .onKeyPress(characters: CharacterSet(charactersIn: "[]"), phases: [.down, .repeat]) { press in
+            guard !press.modifiers.contains(.command) else { return .ignored }
+            if let beat = session.jump(press.characters == "]" ? 1 : -1) { reveal(beat) }
+            return .handled
         }
         .onKeyPress(characters: CharacterSet(charactersIn: "bBlLmMeEgGaAzZxX12345"), phases: .down) { press in
             // With ⌘ these are the menus' keys (⌘A, ⌘X, ⌘Z, ⌘1 …), not these.
@@ -329,6 +363,64 @@ struct TimelinePanel: View {
         pixelsPerBeat = min(max(pixelsPerBeat * factor, TimelineZoom.range.lowerBound),
                             TimelineZoom.range.upperBound)
         return .handled
+    }
+
+    /// Scrolls so `beat` is in view - a quarter of the way in - when it is
+    /// not already.
+    private func reveal(_ beat: Double) {
+        let x = CGFloat(beat * pixelsPerBeat) + TimelineLayout.leadingPad
+        guard x < scrollX + 20 || x > scrollX + viewportWidth - 20 else { return }
+        scrollPosition.scrollTo(x: max(0, x - viewportWidth * 0.25))
+    }
+
+    // MARK: - A value typed in
+
+    /// What the Set Value field takes, for the point being set.
+    private var valueHint: String {
+        guard let point = valueEdit else { return "" }
+        let many = automationSelection.map { $0.contains(point.node, clip: point.clip)
+            && $0.nodes.values.reduce(0) { $0 + $1.count } > 1 } ?? false
+        let all = many ? " Every selected point is set." : ""
+        switch point.kind {
+        case .volume:
+            return (point.part != nil ? "dB louder or quieter than the stem untouched: 3, -6, 0, or silent."
+                                      : "Level in dB: -4, 0, +3, or silent.") + all
+        case .pan: return "L 50, R 30, centre, or -100 to 100." + all
+        case .lowPass, .highPass: return "Where the filter cuts: 800, 1.3k, 2.4 kHz, or off." + all
+        }
+    }
+
+    private func editValue(_ point: NodeReadout) {
+        valueDraft = point.kind.readout(point.node.value, onStem: point.part != nil)
+        valueEdit = point
+    }
+
+    private func commitValue() {
+        guard let point = valueEdit else { return }
+        valueEdit = nil
+        guard let value = point.kind.value(fromText: valueDraft, onStem: point.part != nil) else {
+            session.message = "“\(valueDraft)” is not a value for this lane."
+            return
+        }
+        session.setPointValue(value, for: point)
+    }
+
+    /// The point near `p`, of the kind the row under it shows - the tool's,
+    /// or a stem row's volume in the clip tool.
+    private func pointHit(at p: CGPoint, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> NodeReadout? {
+        guard let lane = layout.lane(atY: p.y) else { return nil }
+        let part = layout.part(atY: p.y, lane: lane)
+        guard let kind = tool.kind ?? (part != nil ? .volume : nil) else { return nil }
+        for clip in snapshot.clips where clip.lane == lane {
+            let anchor = Double(clip.anchorBeat)
+            if let node = clip.automation(part).nodes(kind).first(where: {
+                $0.beat + anchor >= clip.geometry.start && $0.beat + anchor <= clip.geometry.end
+                    && hypot(layout.x($0.beat + anchor) - p.x, layout.y(value: $0.value, kind: kind, lane: lane, part: part) - p.y) < 7
+            }) {
+                return NodeReadout(clip: clip.id, part: part, kind: kind, node: node)
+            }
+        }
+        return nil
     }
 
     /// Z: the marked stretch, else the selected clips, else the whole mix,
@@ -525,6 +617,15 @@ struct TimelinePanel: View {
             session.perform { $0.setRampStart(clip.id, to: beat) }
             return .rampStart(id: clip.id, started: true)
         }
+        // A lane's lower edge sizes it, in any tool; a double-click puts it
+        // back to the size of the others.
+        if let lane = layout.laneEdge(atY: p.y) {
+            if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                session.laneScales[lane] = nil
+                return .nothing
+            }
+            return .laneEdge(lane: lane, startHeight: layout.laneRect(lane).height, startY: p.y)
+        }
         guard let lane = layout.lane(atY: p.y) else { return .nothing }
         session.selectedMark = nil
         let beat = layout.beat(p.x)
@@ -696,6 +797,13 @@ struct TimelinePanel: View {
             moveClip(id, grab: grab, to: p, layout)
         case .moveClip(let id, let grab):
             moveClip(id, grab: grab, to: p, layout)
+        case .laneEdge(let lane, let startHeight, let startY):
+            guard let index = layout.laneOrder.firstIndex(of: lane) else { return }
+            let scale = LaneGeometry.scale(forHeight: Double(startHeight + p.y - startY), at: index,
+                                           total: layout.lanesHeight,
+                                           expanded: layout.laneOrder.map { layout.expanded.contains($0) },
+                                           stems: layout.stems.count, scales: layout.scalesInOrder)
+            if session.laneScales[lane] != scale { session.laneScales[lane] = scale }
         case .pendingRange(let id, let start):
             guard moved > 3 else { return }
             self.drag = .range(id: id, start: start)
@@ -1036,7 +1144,21 @@ struct TimelinePanel: View {
     /// click in its stem rows, never done by expanding a lane.
     @ViewBuilder
     private var canvasMenu: some View {
-        if hoveredMark != nil {
+        if let point = hoveredPoint {
+            // A point: its value typed in, put back, or taken away.
+            Button("Set Value…") { editValue(point) }
+            Button("Reset to Normal") {
+                session.perform { $0.resetAutomationNode(point.node, kind: point.kind, clip: point.clip, part: point.part) }
+            }
+            Button("Delete Point") {
+                session.perform { $0.removeAutomationNode(clip: point.clip, part: point.part, kind: point.kind, node: point.node) }
+            }
+            Divider()
+            Button("Copy Selected Points") { session.copy() }
+                .disabled(!(automationSelection.map { !$0.isEmpty } ?? false))
+            Button("Paste at Playhead") { session.paste() }
+                .disabled(!session.canPasteAnything)
+        } else if hoveredMark != nil {
             markMenu
         } else if let id = hoveredClip, let clip = session.document.clips.first(where: { $0.id == id }) {
             // Everything for the clip under the pointer, so the hand need
@@ -1050,6 +1172,21 @@ struct TimelinePanel: View {
                 Button("Delete") { session.deleteRange() }
                 Button("Split at Selection") { session.splitAtRange() }
                 Button("Crop to Selection") { session.cropToRange() }
+                Divider()
+                // What the intro and outro menus write, over the stretch.
+                Menu("Stem Mix on Selection") {
+                    ForEach(StemPreset.allCases.filter { $0 != .full }) { preset in
+                        Button(preset.title) { session.applyStemPresetToRange(preset) }
+                    }
+                }
+                .disabled(clip.locked)
+                Menu("Filter Sweep on Selection") {
+                    ForEach(FilterSweep.allCases) { sweep in
+                        Button("\(sweep.title) Closing (build)") { session.applyFilterSweepToRange(sweep, closing: true) }
+                        Button("\(sweep.title) Opening (reveal)") { session.applyFilterSweepToRange(sweep, closing: false) }
+                    }
+                }
+                .disabled(clip.locked)
             } else {
                 Button("Cut Clip") {
                     session.selection = [clip.id]
@@ -1060,8 +1197,8 @@ struct TimelinePanel: View {
                     session.copyRange()
                 }
             }
-            Button("Paste at Playhead") { session.pasteClipboard() }
-                .disabled(!session.canPaste)
+            Button("Paste at Playhead") { session.paste() }
+                .disabled(!session.canPasteAnything)
             Divider()
             laneMenu(clip.lane)
             ForEach(ClipSide.allCases, id: \.self) { side in
@@ -1107,8 +1244,8 @@ struct TimelinePanel: View {
             }
         } else {
             // Empty lane: what does not need a clip.
-            Button("Paste at Playhead") { session.pasteClipboard() }
-                .disabled(!session.canPaste)
+            Button("Paste at Playhead") { session.paste() }
+                .disabled(!session.canPasteAnything)
             Divider()
             laneMenu(nil)
         }
@@ -1135,6 +1272,15 @@ struct TimelinePanel: View {
                 Toggle("\(stem.name.capitalized) Row",
                        isOn: Binding(get: { session.isStemShown(stem) }, set: { _ in session.toggleShownStem(stem) }))
             }
+            Divider()
+            Menu("Stem Row Size") {
+                ForEach(LaneGeometry.stemScales, id: \.title) { size in
+                    Toggle(size.title, isOn: Binding(get: { session.stemScale == size.scale },
+                                                     set: { if $0 { session.stemScale = size.scale } }))
+                }
+            }
+            Button("Reset Lane Heights") { session.resetLaneHeights() }
+                .disabled(session.laneScales.isEmpty && session.stemScale == 1)
         }
     }
 
@@ -1206,11 +1352,18 @@ struct TimelinePanel: View {
         guard case .active(let p) = phase else {
             hoveredMark = nil
             hoveredClip = nil
+            hoveredPoint = nil
             NSCursor.arrow.set()
             return
         }
         let overClip = layout.lane(atY: p.y).flatMap { clipHit(at: p, lane: $0, layout, snapshot) }?.id
         if hoveredClip != overClip { hoveredClip = overClip }
+        let overPoint = pointHit(at: p, layout, snapshot)
+        if hoveredPoint != overPoint { hoveredPoint = overPoint }
+        if layout.laneEdge(atY: p.y) != nil {
+            NSCursor.resizeUpDown.set()
+            return
+        }
         let overMark = layout.transitionRect.contains(p) ? markHit(at: p, layout, snapshot) : nil
         if hoveredMark != overMark?.ref { hoveredMark = overMark?.ref }
         if layout.transitionRect.contains(p) {
@@ -1422,7 +1575,8 @@ struct LaneHeaders: View {
                 .overlay(alignment: .top) { Divider() }
             // In the rows' order, keyed by lane: a header moves with its
             // lane rather than being renamed.
-            LaneRowsLayout(expanded: order.map { session.expandedLanes.contains($0) }, stems: session.shownStems.count) {
+            LaneRowsLayout(expanded: order.map { session.expandedLanes.contains($0) }, stems: session.shownStems.count,
+                           scales: order.map { session.laneScales[$0] ?? 1 }) {
                 ForEach(order, id: \.self) { lane in
                     laneHeader(lane)
                 }
@@ -1485,7 +1639,7 @@ struct LaneHeaders: View {
     private func laneHeader(_ lane: Int) -> some View {
         let state = session.document.lanes[lane]
         let expanded = session.expandedLanes.contains(lane)
-        LaneRowLayout(expanded: expanded, stems: session.shownStems.count) {
+        LaneRowLayout(expanded: expanded, stems: session.shownStems.count, stemScale: session.stemScale) {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 3) {
@@ -1563,13 +1717,15 @@ struct LaneRowsLayout: Layout {
     let expanded: [Bool]
     /// How many stem rows an expanded lane shows.
     var stems = Stem.allCases.count
+    /// Each lane's own size, in the rows' order.
+    var scales: [Double] = []
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded, stems: stems)
+        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded, stems: stems, scales: scales)
         var y = bounds.minY
         for (index, subview) in subviews.enumerated() where index < heights.count {
             let height = CGFloat(heights[index])
@@ -1585,6 +1741,7 @@ struct LaneRowLayout: Layout {
     let expanded: Bool
     /// How many stem rows it has under the lane's own.
     var stems = Stem.allCases.count
+    var stemScale = 1.0
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
@@ -1595,7 +1752,7 @@ struct LaneRowLayout: Layout {
             subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
             return
         }
-        let rows = LaneGeometry.rows(laneHeight: Double(bounds.height), stems: stems)
+        let rows = LaneGeometry.rows(laneHeight: Double(bounds.height), stems: stems, stemScale: stemScale)
         let clip = CGFloat(rows.clip), stem = CGFloat(rows.stem)
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: clip))
         for (index, subview) in subviews.dropFirst().enumerated() {

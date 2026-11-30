@@ -243,7 +243,7 @@ nonisolated extension TransitionStyle {
                             incoming: TransitionSide(pan: .fromRight))
         case .filterReveal:
             TransitionMoves(outgoing: TransitionSide(), incoming: TransitionSide(volume: .quick, lowPass: .deep))
-        case .bassSwap:
+        case .bassSwap, .vocalHandoff, .stemBlend:
             // Both at full level through the middle; the stems do the rest.
             TransitionMoves(outgoing: TransitionSide(volume: .late50), incoming: TransitionSide(volume: .quick))
         }

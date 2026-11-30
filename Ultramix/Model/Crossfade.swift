@@ -38,8 +38,8 @@ nonisolated struct Transition: Equatable, Sendable {
 
 nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
     case crossfade, soft, tape, air, underwater, telephone, stereoDrift, stereoHandoff, filterReveal
-    /// Also moves the two records' bass stems (BassSwap.swift).
-    case bassSwap
+    /// These also move the two records' stems (BassSwap.swift).
+    case bassSwap, vocalHandoff, stemBlend
 
     var id: String { rawValue }
 
@@ -55,6 +55,8 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .stereoHandoff: "Stereo Handoff"
         case .filterReveal: "Filter Reveal"
         case .bassSwap: "Bass Swap"
+        case .vocalHandoff: "Vocal Handoff"
+        case .stemBlend: "Stem Blend"
         }
     }
 
@@ -70,6 +72,8 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .stereoHandoff: "The outgoing song moves from the centre to the left, the next one comes in from the right to the centre."
         case .filterReveal: "The outgoing song fades while the next one opens up from a deep low-pass."
         case .bassSwap: "Both songs play together and swap basslines in the middle: the next one comes in without its bass, then takes over the low end while the outgoing one loses its own. Uses the stems."
+        case .vocalHandoff: "The next song comes in as an instrumental; its vocals only start once the outgoing song is gone, so two singers never clash. Uses the stems."
+        case .stemBlend: "The club blend: both songs play together, the basslines swap in the middle, and the next song's vocals wait until the outgoing song is gone. Uses the stems."
         }
     }
 
@@ -129,11 +133,15 @@ nonisolated extension MixDocument {
         for transition in open {
             apply(style.moves, clip: transition.outgoing, from: transition.start, to: transition.end, incoming: false)
             apply(style.moves, clip: transition.incoming, from: transition.start, to: transition.end, incoming: true)
-            // The bass stems: written for a bass swap, and taken away where
-            // another style replaces one.
-            if style == .bassSwap || hasBassSwap(over: transition) {
-                writeBassSwap(outgoing: transition.outgoing, incoming: transition.incoming,
-                              from: transition.start, to: transition.end, on: style == .bassSwap)
+            // The stems: what a stem style wrote there before is taken away,
+            // and a stem style writes its own.
+            if let old = stemStyle(over: transition) {
+                writeStemMoves(old, outgoing: transition.outgoing, incoming: transition.incoming,
+                               from: transition.start, to: transition.end, on: false)
+            }
+            if style.usesStems {
+                writeStemMoves(style, outgoing: transition.outgoing, incoming: transition.incoming,
+                               from: transition.start, to: transition.end, on: true)
             }
             setMark(over: transition, style: style)
         }

@@ -2695,8 +2695,8 @@ section("transition moves: every style as moves, exactly as it was written") {
         case (.filterReveal, true):
             return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }, .lowPass: { 1 - 0.85 * (1 - $0) }]
         case (.tape, true), (.air, true), (.telephone, true): return [.volume: rise]
-        case (.bassSwap, false): return [.volume: late(0.5)]
-        case (.bassSwap, true): return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }]
+        case (.bassSwap, false), (.vocalHandoff, false), (.stemBlend, false): return [.volume: late(0.5)]
+        case (.bassSwap, true), (.vocalHandoff, true), (.stemBlend, true): return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }]
         }
     }
     for style in TransitionStyle.allCases {
@@ -6725,6 +6725,210 @@ section("automation: several selected points moved together") {
     let before = mix
     let kept = mix.moveAutomationNodes(from: current, origin: origin, beats: 0, value: 5, grids: grids)
     check(mix == before && kept == current, "a locked clip's points stay")
+}
+
+section("stem transitions: vocal handoff and stem blend, written and taken away") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    func stem(_ id: UUID, _ s: Stem) -> [AutomationNode] { mix.clips.first { $0.id == id }!.parts[s].automation.volume }
+    let silent = Automation.silenceDB, rest = AutomationKind.volume.restValue
+
+    try! mix.autoCrossfade(nil, style: .vocalHandoff, grids: grids)
+    check(stem(second, .vocals) == [AutomationNode(beat: 0, value: silent), AutomationNode(beat: 32, value: silent),
+                                    AutomationNode(beat: 32, value: rest)], "the next vocals wait for the end: \(stem(second, .vocals))")
+    check(stem(first, .vocals).isEmpty && stem(first, .bass).isEmpty && stem(second, .bass).isEmpty, "nothing else moved")
+
+    try! mix.autoCrossfade(nil, style: .stemBlend, grids: grids)
+    check(stem(second, .vocals).count == 3 && stem(second, .bass).count == 3 && stem(first, .bass).count == 2,
+          "stem blend: the vocals held and the basslines swapped")
+    check(stem(second, .bass)[2].beat == 16 && stem(second, .vocals)[2].beat == 32, "the bass in the middle, the vocals at the end")
+
+    try! mix.autoCrossfade(nil, style: .bassSwap, grids: grids)
+    check(stem(second, .vocals).isEmpty && stem(second, .bass).count == 3, "a bass swap after it leaves the vocals alone")
+    try! mix.autoCrossfade(nil, style: .air, grids: grids)
+    check(mix.clips.allSatisfy { $0.parts.isNeutral }, "a plain style takes every stem point away")
+    check(TransitionStyle.stemBlend.usesStems && TransitionStyle.vocalHandoff.usesStems && !TransitionStyle.air.usesStems,
+          "which styles need the stems")
+}
+
+section("auto mix: a length cap mixes over the last beats, the record silent until then") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let alone = mix
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 64, grids: grids)  // 176 beats over
+    mix.remix([second], from: alone, style: .air, maxBeats: 32, grids: grids)
+    let bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 208 && bars[0].end == 240, "the last 32 beats: \(bars)")
+    func curve(_ id: UUID) -> AutomationCurve { AutomationCurve(kind: .volume, automation: mix.clips.first { $0.id == id }!.automation) }
+    let incoming = curve(second), outgoing = curve(first)
+    check(incoming.value(at: 0) == Automation.silenceDB && incoming.value(at: 100) == Automation.silenceDB
+          && incoming.value(at: 143.9) == Automation.silenceDB && near(incoming.value(at: 176), AutomationKind.volume.restValue, 0.01),
+          "the dropped record waits in silence, then comes in over the last 32")
+    check(near(outgoing.value(at: 150), AutomationKind.volume.restValue, 0.01) && outgoing.value(at: 240) == Automation.silenceDB,
+          "the outgoing record plays on to the mix")
+
+    // Moved: the silence and the fade go with it, nothing left behind.
+    let placed = mix
+    try! mix.moveClips([second], dragging: second, anchorBeat: 96, lane: 1, grids: grids)
+    mix.remix([second], from: placed, style: .air, maxBeats: 32, grids: grids)
+    let moved = curve(second)
+    check(mix.placedMarks(grids).map(\.start) == [208] && moved.value(at: 0) == Automation.silenceDB
+          && moved.value(at: 111.9) == Automation.silenceDB && near(moved.value(at: 144), AutomationKind.volume.restValue, 0.01),
+          "moved: silent to the new start of the mix, then in")
+    check(mix.clips.first { $0.id == second }!.automation.volume.filter { $0.value == Automation.silenceDB }.count <= 3,
+          "no old silences pile up: \(mix.clips.first { $0.id == second }!.automation.volume)")
+
+    // Uncapped is the whole overlap, as before.
+    var whole = MixDocument()
+    _ = try! whole.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let before = whole
+    let w = try! whole.addClip(trackID: b, grid: grid, lane: 1, startBeat: 64, grids: grids)
+    whole.remix([w], from: before, style: .air, grids: grids)
+    check(whole.placedMarks(grids).map(\.start) == [64], "no cap: from where it was dropped")
+    check(AutoMix.lengthTitle(0) == "Whole Overlap" && AutoMix.lengthTitle(32) == "Last 32 Beats", "the menu's words")
+}
+
+section("points: copied, pasted on another clip, set to a typed value") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 0, startBeat: 240, grids: grids)
+    for (beat, value) in [(16.0, 0.0), (24.0, 0.5), (32.0, 0.0)] {
+        _ = mix.addAutomationNode(clip: first, part: .drums, kind: .highPass, beat: beat, value: value, grids: grids)
+    }
+    let picked = AutomationSelection(kind: .highPass, part: .drums, nodes: [first: mix.clips[0].parts[.drums].automation.highPass])
+    let board = mix.copiedPoints(picked)!
+    check(board.nodes.map(\.beat) == [0, 8, 16] && board.length == 16 && board.part == .drums && board.kind == .highPass,
+          "copied from the first point on")
+
+    _ = mix.addAutomationNode(clip: second, part: .drums, kind: .highPass, beat: 270, value: 0.9, grids: grids)
+    _ = mix.addAutomationNode(clip: second, part: .drums, kind: .highPass, beat: 300, value: 0.2, grids: grids)
+    let pasted = try! mix.pastePoints(board, into: second, atBeat: 264, grids: grids)
+    let row = mix.clips.first { $0.id == second }!.parts[.drums].automation.highPass
+    check(row.map(\.beat) == [24, 32, 40, 60] && row.map(\.value) == [0, 0.5, 0, 0.2],
+          "pasted at 264 on the other clip, the point it covered replaced, the one after kept: \(row)")
+    check(pasted.nodes[second]?.count == 3 && pasted.part == .drums, "and selected")
+    check((try? mix.pastePoints(board, into: second, atBeat: 900, grids: grids)) == nil, "not past the clip")
+
+    let set = mix.setPointValues(pasted, to: 0.3)
+    check(mix.clips.first { $0.id == second }!.parts[.drums].automation.highPass.map(\.value) == [0.3, 0.3, 0.3, 0.2]
+          && set.nodes[second]?.allSatisfy { $0.value == 0.3 } == true, "the three set at once")
+    _ = mix.setPointValues(set, to: 5)
+    check(mix.clips.first { $0.id == second }!.parts[.drums].automation.highPass.prefix(3).allSatisfy { $0.value == 1 },
+          "held to the lane's range")
+}
+
+section("points: a value typed in, the way the tag writes it") {
+    let rest = AutomationKind.volume.restValue
+    check(AutomationKind.volume.value(fromText: "+3.0 dB", onStem: true) == rest + 3
+          && AutomationKind.volume.value(fromText: "-6", onStem: true) == rest - 6
+          && AutomationKind.volume.value(fromText: "0", onStem: false) == 0
+          && AutomationKind.volume.value(fromText: "silent", onStem: true) == Automation.silenceDB, "volume")
+    check(AutomationKind.volume.value(fromText: "40", onStem: false) == Automation.maxVolumeDB
+          && AutomationKind.volume.value(fromText: "loud", onStem: false) == nil, "held to range; nonsense refused")
+    check(AutomationKind.pan.value(fromText: "L 50", onStem: false) == -0.5 && AutomationKind.pan.value(fromText: "r30", onStem: false) == 0.3
+          && AutomationKind.pan.value(fromText: "centre", onStem: false) == 0 && AutomationKind.pan.value(fromText: "-100", onStem: false) == -1,
+          "pan")
+    for value in [0.0, 0.25, 0.5, 0.8] {
+        for kind in [AutomationKind.lowPass, .highPass] where !(kind == .lowPass && value == 1) && !(kind == .highPass && value == 0) {
+            let text = kind.readout(value, onStem: false)
+            let back = kind.value(fromText: text, onStem: false) ?? -1
+            check(abs(back - value) < 0.03, "\(kind) \(value) reads \(text) and back \(back)")
+        }
+    }
+    check(AutomationKind.lowPass.value(fromText: "off", onStem: false) == 1 && AutomationKind.highPass.value(fromText: "Off", onStem: false) == 0,
+          "off is out of the circuit")
+    check(AutomationKind.highPass.value(fromText: "2.4 kHz", onStem: false).map { abs(AutomationKind.highPass.readout($0, onStem: false) == "2.4 kHz" ? 0 : 1) } == 0,
+          "kHz understood")
+}
+
+section("over a marked stretch: a stem mix and a filter sweep anywhere in the clip") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let range = ClipRange(clip: id, start: 64, end: 96)
+    try! mix.applyStemPreset(.vocals, over: range, grids: grids)
+    let drums = AutomationCurve(kind: .volume, automation: mix.clips[0].parts[.drums].automation)
+    let rest = AutomationKind.volume.restValue
+    check(drums.value(at: 63.9) == rest && drums.value(at: 64.1) == Automation.silenceDB && drums.value(at: 95.9) == Automation.silenceDB
+          && drums.value(at: 96.1) == rest, "the drums out for exactly the stretch")
+    check(mix.clips[0].parts[.vocals].automation.isEmpty, "the vocals play on")
+
+    try! mix.applyFilterSweep(.lowPass, closing: true, over: range, grids: grids)
+    let lp = AutomationCurve(kind: .lowPass, automation: mix.clips[0].automation)
+    check(lp.value(at: 32) == 1 && lp.value(at: 64.1) > 0.9 && near(lp.value(at: 95.9), 0.25, 0.01) && lp.value(at: 96.1) == 1
+          && lp.value(at: 150) == 1, "a build: closing across it, open again after")
+    try! mix.applyFilterSweep(.highPass, closing: false, over: range, grids: grids)
+    let hp = AutomationCurve(kind: .highPass, automation: mix.clips[0].automation)
+    check(near(hp.value(at: 64.1), 0.6, 0.01) && hp.value(at: 96) == 0 && hp.value(at: 120) == 0, "a reveal: from thin to full")
+    mix.setLocked(id, true)
+    check((try? mix.applyStemPreset(.drums, over: range, grids: grids)) == nil, "not on a locked clip")
+}
+
+section("stem focus: a stem pushed up ducks the others") {
+    let rest = AutomationKind.volume.restValue, silent = Automation.silenceDB
+    var parts = ClipParts()
+    check(parts.focused() == parts, "nothing pushed: nothing changes")
+    parts.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest), AutomationNode(beat: 8, value: rest + 3),
+                                               AutomationNode(beat: 16, value: rest + 3), AutomationNode(beat: 24, value: rest)])
+    let one = parts.focused()
+    func at(_ p: ClipParts, _ s: Stem, _ beat: Double) -> Double { AutomationCurve(kind: .volume, automation: p[s].automation).value(at: beat) }
+    check(near(at(one, .drums, 12), rest - 12, 1e-6) && near(at(one, .bass, 12), rest - 12, 1e-6) && near(at(one, .other, 12), rest - 12, 1e-6),
+          "vocals up 3: drums, bass and other down 12")
+    check(near(at(one, .vocals, 12), rest + 3, 1e-6) && one.vocals == parts.vocals, "the vocals themselves as drawn")
+    check(near(at(one, .drums, 0), rest, 1e-6) && near(at(one, .drums, 30), rest, 1e-6) && near(at(one, .drums, 4), rest - 6, 0.01),
+          "the ducking follows the push in and out")
+
+    parts.drums.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 1), AutomationNode(beat: 24, value: rest + 1)])
+    let two = parts.focused()
+    check(near(at(two, .bass, 12), rest - 12, 1e-6) && near(at(two, .other, 12), rest - 12, 1e-6), "vocals and drums up: bass and other down by the bigger push")
+    check(near(at(two, .drums, 12), rest + 1, 1e-6) && near(at(two, .vocals, 12), rest + 3, 1e-6), "neither pushed stem is ducked")
+
+    var down = ClipParts()
+    down.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest - 6)])
+    check(down.focused() == down, "pushed down: only that stem goes down")
+
+    var big = ClipParts()
+    big.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 12)])
+    check(at(big.focused(), .bass, 5) <= rest - 48 + 1e-9, "pushed all the way: the others 48 dB down, out of hearing")
+    var quiet = ClipParts()
+    quiet.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 12)])
+    quiet.bass.automation.setNodes(.volume, [AutomationNode(beat: 0, value: silent)])
+    check(at(quiet.focused(), .bass, 5) == silent, "a stem already silent stays silent")
+    var muted = parts
+    muted.vocals.muted = true
+    muted.drums.muted = true
+    check(muted.focused() == muted, "a muted stem pushes nothing")
+}
+
+section("lane geometry: lanes sized by hand, stem rows bigger or smaller") {
+    let plain = LaneGeometry.heights(total: 600, expanded: [false, false, false])
+    check(plain == LaneGeometry.heights(total: 600, expanded: [false, false, false], scales: [1, 1, 1]), "no sizes: as before")
+    let big = LaneGeometry.heights(total: 600, expanded: [false, false, false], scales: [2, 1, 1])
+    check(near(big[0], 300, 1e-9) && near(big[1], 150, 1e-9) && near(big.reduce(0, +), 600, 1e-9), "twice the weight: half the room")
+    let scale = LaneGeometry.scale(forHeight: 360, at: 1, total: 600, expanded: [false, false, false], scales: [1, 1, 1])
+    let sized = LaneGeometry.heights(total: 600, expanded: [false, false, false], scales: [1, scale, 1])
+    check(near(sized[1], 360, 1e-6), "the scale a drag sets gives the height dragged to: \(sized)")
+    let tiny = LaneGeometry.scale(forHeight: 5, at: 0, total: 600, expanded: [false, false, false], scales: [1, 1, 1])
+    check(LaneGeometry.heights(total: 600, expanded: [false, false, false], scales: [tiny, 1, 1])[0] >= LaneGeometry.minimumLane - 1e-6,
+          "never under the minimum")
+    let huge = LaneGeometry.scale(forHeight: 590, at: 0, total: 600, expanded: [false, false, false], scales: [1, 1, 1])
+    let others = LaneGeometry.heights(total: 600, expanded: [false, false, false], scales: [huge, 1, 1])
+    check(others[1] >= LaneGeometry.minimumLane - 1e-6 && others[2] >= LaneGeometry.minimumLane - 1e-6, "and the others keep theirs")
+    let medium = LaneGeometry.rows(laneHeight: 300), large = LaneGeometry.rows(laneHeight: 300, stemScale: 2)
+    check(medium == LaneGeometry.rows(laneHeight: 300, stemScale: 1) && large.stem > medium.stem
+          && near(large.clip + 4 * large.stem, 300, 1e-9), "larger stem rows, still adding up to the lane")
 }
 
 // MARK: - Summary

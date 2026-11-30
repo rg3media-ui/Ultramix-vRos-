@@ -39,8 +39,14 @@ nonisolated enum LaneGeometry {
     /// Each lane's height, in the order given, sharing `total`. `stems` is
     /// how many stem rows an expanded lane shows; all four unless the
     /// timeline shows only some.
-    static func heights(total: Double, expanded: [Bool], stems: Int = Stem.allCases.count) -> [Double] {
-        let weights = expanded.map { $0 ? expandedWeight(stems: stems) : laneWeight }
+    ///
+    /// `scales` are the lanes' own sizes, set by dragging a lane's lower
+    /// edge: each multiplies its lane's weight, 1 where none is given.
+    static func heights(total: Double, expanded: [Bool], stems: Int = Stem.allCases.count,
+                        scales: [Double] = []) -> [Double] {
+        let weights = expanded.indices.map { i in
+            (expanded[i] ? expandedWeight(stems: stems) : laneWeight) * (i < scales.count ? scales[i] : 1)
+        }
         let minimums = expanded.map { $0 ? minimumExpanded(stems: stems) : minimumLane }
         var fixed = [Double?](repeating: nil, count: expanded.count)
         // Whichever lane its share leaves under its minimum gets the
@@ -66,11 +72,41 @@ nonisolated enum LaneGeometry {
     ///
     /// With fewer than four stem rows shown, each still gets half the
     /// clip's share: one stem alone has a third of the lane to draw in.
-    static func rows(laneHeight height: Double, stems count: Int = Stem.allCases.count) -> (clip: Double, stem: Double) {
+    ///
+    /// `stemScale` makes the stem rows bigger or smaller against the clip's
+    /// row: 1 is the half of it above.
+    static func rows(laneHeight height: Double, stems count: Int = Stem.allCases.count,
+                     stemScale: Double = 1) -> (clip: Double, stem: Double) {
         guard count > 0 else { return (height, 0) }
         let stems = Double(count)
-        var stem = height * 0.5 / expandedWeight(stems: count)
+        let each = 0.5 * stemScale
+        var stem = height * each / (laneWeight + each * stems)
         if height - stems * stem < minimumLane { stem = max(minimumStemRow, (height - minimumLane) / stems) }
         return (height - stems * stem, stem)
+    }
+
+    /// How far a lane's size may go either way.
+    static let scaleRange = 0.25...8.0
+    /// The stem rows' sizes on offer: small, as they open, large, larger.
+    static let stemScales: [(title: String, scale: Double)] = [("Small", 0.6), ("Medium", 1), ("Large", 2), ("Extra Large", 3.5)]
+
+    /// The scale that gives the lane at `index` the height `target`, the
+    /// others keeping theirs as weights - what a drag on its lower edge
+    /// sets. `heights` shares `total` by weight, so a lane of weight w among
+    /// others weighing W gets total · w / (W + w); this is that solved for
+    /// w. Held to `scaleRange`, and to leave every other lane its minimum.
+    static func scale(forHeight target: Double, at index: Int, total: Double, expanded: [Bool],
+                      stems: Int = Stem.allCases.count, scales: [Double]) -> Double {
+        guard expanded.indices.contains(index), total > 0 else { return 1 }
+        let base = expanded.map { $0 ? expandedWeight(stems: stems) : laneWeight }
+        let weights = base.indices.map { $0 < scales.count ? base[$0] * scales[$0] : base[$0] }
+        let others = weights.indices.filter { $0 != index }.reduce(0) { $0 + weights[$1] }
+        let room = total - expanded.indices.filter { $0 != index }
+            .reduce(0) { $0 + (expanded[$1] ? minimumExpanded(stems: stems) : minimumLane) }
+        let lowest = expanded[index] ? minimumExpanded(stems: stems) : minimumLane
+        let height = min(max(target, lowest), max(lowest, room))
+        guard others > 0, height < total else { return scaleRange.upperBound }
+        let weight = height * others / (total - height)
+        return min(max(weight / base[index], scaleRange.lowerBound), scaleRange.upperBound)
     }
 }

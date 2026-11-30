@@ -107,6 +107,11 @@ struct TimelineLayout {
     /// Which stems an expanded lane has a row for, top to bottom: all four,
     /// or the ones switched on in the bar above the ruler. Never empty.
     var stems: [Stem] = Stem.allCases
+    /// Each lane's own size, by lane, set by dragging its lower edge
+    /// (LaneGeometry); 1 where none is set.
+    var laneScales: [Int: Double] = [:]
+    /// How big the stem rows are against the clip's row.
+    var stemScale: Double = 1
     var tempoHeight: CGFloat = TimelineLayout.tempoOpenHeight
 
     /// Where the clip lanes begin.
@@ -115,11 +120,24 @@ struct TimelineLayout {
     /// The strip under the last lane where "+ Lane" sits in the header.
     static let addLaneHeight: CGFloat = 28
 
+    /// The height the lanes share.
+    var lanesHeight: Double { Double(size.height - lanesTop - Self.addLaneHeight) }
+
+    /// The lanes' sizes in row order, for LaneGeometry.
+    var scalesInOrder: [Double] { laneOrder.map { laneScales[$0] ?? 1 } }
+
     /// Each row's height, top to bottom.
     private var heights: [CGFloat] {
-        LaneGeometry.heights(total: Double(size.height - lanesTop - Self.addLaneHeight),
-                             expanded: laneOrder.map { expanded.contains($0) }, stems: stems.count)
+        LaneGeometry.heights(total: lanesHeight, expanded: laneOrder.map { expanded.contains($0) },
+                             stems: stems.count, scales: scalesInOrder)
             .map { CGFloat($0) }
+    }
+
+    /// The lane whose lower edge is within a few points of `y`, for the
+    /// drag that sizes it. Only the band under the clips - they are inset
+    /// from their lane - so a clip is never taken for an edge.
+    func laneEdge(atY y: CGFloat) -> Int? {
+        laneOrder.first { abs(laneRect($0).maxY - y) <= 3 }
     }
 
     var transitionRect: CGRect {
@@ -159,7 +177,7 @@ struct TimelineLayout {
     func rowRect(_ lane: Int, part: Stem?) -> CGRect {
         let rect = laneRect(lane)
         guard expanded.contains(lane) else { return rect }
-        let rows = LaneGeometry.rows(laneHeight: Double(rect.height), stems: stems.count)
+        let rows = LaneGeometry.rows(laneHeight: Double(rect.height), stems: stems.count, stemScale: stemScale)
         let clip = CGFloat(rows.clip), stem = CGFloat(rows.stem)
         guard let part else { return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: clip) }
         // A stem whose row is switched off has none: an empty box at the
