@@ -101,6 +101,37 @@ nonisolated extension MixDocument {
         self = result
     }
 
+    /// Takes the range out of the clip and closes the gap: the rest of the
+    /// clip, and every clip that starts after the range on any lane, move
+    /// left by its length - the song gets shorter and the mix after it
+    /// follows, its transitions as they were. What chopping a verse out
+    /// of a song means. Refused if a locked clip would have to move, or a
+    /// clip on another lane is in the way.
+    mutating func deleteRangeClosingGap(_ range: ClipRange, grids: GridLookup) throws {
+        guard let held = heldRange(range, grids: grids), let clip = clips.first(where: { $0.id == held.clip }) else {
+            throw EditError("Select at least a beat inside the clip.")
+        }
+        var result = self
+        let piece = try result.isolate(held, grids: grids)
+        result.removeClips([piece], grids: grids)
+        let shift = Int(held.length.rounded())
+        // The rest of this clip, which now starts where the range ended, and
+        // everything after it on every lane.
+        let followers = Set(result.clips.compactMap { other -> UUID? in
+            guard let shape = result.geometry(other, grids) else { return nil }
+            let sameRest = other.trackID == clip.trackID && other.lane == clip.lane && abs(shape.start - held.end) < 1e-6
+            return sameRest || shape.start >= held.end - 1e-6 ? other.id : nil
+        })
+        if !followers.isEmpty, shift > 0 {
+            do {
+                try result.nudgeClips(followers, byBeats: -shift, grids: grids)
+            } catch {
+                throw EditError("The rest of the mix cannot move back to close the gap - a clip is locked or in the way. Use Delete, Leave Gap.")
+            }
+        }
+        self = result
+    }
+
     /// Trims the clip to the range: everything outside it is hidden, as a
     /// trim hides it, and can be dragged back out.
     mutating func cropToRange(_ range: ClipRange, grids: GridLookup) throws {

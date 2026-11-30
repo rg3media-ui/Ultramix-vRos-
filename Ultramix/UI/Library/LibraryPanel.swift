@@ -36,8 +36,10 @@ struct LibraryRow: Identifiable {
     var id: UUID { track.id }
     /// Unmeasured tracks sort first, like unanalysed ones by BPM.
     var lufsSortValue: Double { lufs ?? -.infinity }
-    /// Round the Camelot wheel; tracks without a key first.
-    var keySortValue: Int { track.key?.key.sortValue ?? -1 }
+    /// Round the Camelot wheel, and within a key by tempo, slowest first -
+    /// sorted by Key, the list is the order to mix in. Tracks without a key
+    /// first.
+    var keySortValue: Double { Double(track.key?.key.sortValue ?? -1) * 1000 + (track.bpm ?? 0) }
 }
 
 struct LibraryPanel: View {
@@ -446,6 +448,7 @@ struct LibraryPanel: View {
                 // survive. The tempo range filters the same rows, so it is part
                 // of the identity too.
                 .id(TableIdentity(source: source, search: search, bpm: bpmFilter, fits: fitsOnly))
+                .onChange(of: rows.map(\.id), initial: true) { _, ids in library.shownOrder = ids }
                 .task {
                     if let stored = try? JSONDecoder().decode(TableColumnCustomization<LibraryRow>.self, from: storedColumns) {
                         columns = stored

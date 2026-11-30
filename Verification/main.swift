@@ -2699,6 +2699,7 @@ section("transition moves: every style as moves, exactly as it was written") {
         case (.tape, true), (.air, true), (.telephone, true): return [.volume: rise]
         case (.bassSwap, false), (.vocalHandoff, false), (.stemBlend, false): return [.volume: late(0.5)]
         case (.bassSwap, true), (.vocalHandoff, true), (.stemBlend, true): return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }]
+        case (.vocalsOut, _), (.vocalsDrumsOut, _): return [:]
         }
     }
     for style in TransitionStyle.allCases {
@@ -7107,6 +7108,63 @@ section("stem focus: a full push mutes the others; the drop style stands apart")
     AutoMix.style = .stemBlend
     check(AutoMix.style == .stemBlend, "a choice is kept")
     UserDefaults.standard.set(saved, forKey: key)
+}
+
+section("vocals out: the outgoing song thinned over the next intro, then a hard cut") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let out = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let into = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    func clip(_ id: UUID) -> Clip { mix.clips.first { $0.id == id }! }
+    func stem(_ id: UUID, _ s: Stem, _ beat: Double) -> Double {
+        AutomationCurve(kind: .volume, automation: clip(id).parts[s].automation).value(at: beat - Double(clip(id).anchorBeat))
+    }
+    let rest = AutomationKind.volume.restValue, silent = Automation.silenceDB
+    try! mix.autoCrossfade(nil, style: .vocalsOut, grids: grids)
+    check(stem(out, .drums, 200) == rest && stem(out, .drums, 210) == silent && stem(out, .bass, 230) == silent
+          && stem(out, .other, 239) == silent, "the outgoing drums, bass and other out from where the next song comes in")
+    check(clip(out).parts.vocals.automation.isEmpty, "its vocals play on")
+    check(clip(out).automation.volume.isEmpty && clip(into).automation.volume.isEmpty && clip(into).parts.isNeutral,
+          "no fades: the next intro in full, the outgoing song cut where it ends")
+    try! mix.autoCrossfade(nil, style: .vocalsDrumsOut, grids: grids)
+    check(clip(out).parts.drums.automation.isEmpty && stem(out, .bass, 220) == silent && stem(out, .other, 220) == silent,
+          "vocals + drums out keeps the drums")
+    try! mix.autoCrossfade(nil, style: .air, grids: grids)
+    check(mix.clips.allSatisfy { $0.parts.isNeutral }, "another style takes it away")
+    check(TransitionStyle.vocalsOut.usesStems && TransitionStyle.vocalsOut.movedStems == [.drums, .bass, .other],
+          "which stems it moves")
+}
+
+section("delete closing the gap: a verse chopped out, the mix after it following") {
+    let a = UUID(), b = UUID(), c = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument(laneCount: 3)
+    let song = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let next = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    let other = try! mix.addClip(trackID: c, grid: grid, lane: 2, startBeat: 0, grids: grids)   // alongside, starts before
+    try! mix.autoCrossfade([next], style: .soft, grids: grids)
+    let marked = mix.placedMarks(grids)
+    try! mix.deleteRangeClosingGap(ClipRange(clip: song, start: 64, end: 96), grids: grids)
+    let pieces = mix.clips.filter { $0.trackID == a }.map { ClipGeometry(clip: $0, grid: grid) }.sorted { $0.start < $1.start }
+    check(pieces.count == 2 && pieces[0].start == 0 && pieces[0].end == 64 && pieces[1].start == 64 && pieces[1].end == 208,
+          "the song is 32 beats shorter, no gap: \(pieces.map { ($0.start, $0.end) })")
+    let moved = ClipGeometry(clip: mix.clips.first { $0.id == next }!, grid: grid)
+    check(moved.start == 176, "the next song came back 32 beats with it: \(moved.start)")
+    check(mix.placedMarks(grids).map(\.start) == marked.map { $0.start - 32 }, "and its mix with it")
+    check(ClipGeometry(clip: mix.clips.first { $0.id == other }!, grid: grid).start == 0, "a clip that started before stays")
+    check(mix.clips.filter { $0.trackID == a }.allSatisfy { $0.anchorBeat == 0 || $0.anchorBeat == -32 },
+          "the rest of the song keeps its bars: \(mix.clips.filter { $0.trackID == a }.map(\.anchorBeat))")
+
+    var locked = MixDocument()
+    let s = try! locked.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let n = try! locked.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    locked.setLocked(n, true)
+    let before = locked
+    check((try? locked.deleteRangeClosingGap(ClipRange(clip: s, start: 64, end: 96), grids: grids)) == nil && locked == before,
+          "a locked clip in the way: nothing changes")
 }
 
 // MARK: - Summary

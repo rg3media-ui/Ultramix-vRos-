@@ -68,6 +68,10 @@ final class Library {
     /// What is selected in the library panel. It lives here, not in the
     /// panel, so that a menu command can act on it too.
     var selection: Set<UUID> = []
+    /// The library's rows in the order the table shows them - its sort and
+    /// filters - for tracks dropped together on the timeline. Set by the
+    /// library panel.
+    @ObservationIgnored var shownOrder: [UUID] = []
     /// How far a round of tag writing has got; nil while none is running.
     private(set) var tagProgress: TagProgress?
     var writingTags: Bool { tagProgress != nil }

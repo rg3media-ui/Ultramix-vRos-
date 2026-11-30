@@ -40,6 +40,9 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
     case crossfade, soft, tape, air, underwater, telephone, stereoDrift, stereoHandoff, filterReveal
     /// These also move the two records' stems (BassSwap.swift).
     case bassSwap, vocalHandoff, stemBlend
+    /// The outgoing song down to its vocals (and drums) over the next one's
+    /// intro, then a hard cut (BassSwap.swift).
+    case vocalsOut, vocalsDrumsOut
 
     var id: String { rawValue }
 
@@ -57,6 +60,8 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .bassSwap: "Bass Swap"
         case .vocalHandoff: "Vocal Handoff"
         case .stemBlend: "Stem Blend"
+        case .vocalsOut: "Vocals Out"
+        case .vocalsDrumsOut: "Vocals + Drums Out"
         }
     }
 
@@ -74,6 +79,8 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
         case .bassSwap: "Both songs play together and swap basslines in the middle: the next one comes in without its bass, then takes over the low end while the outgoing one loses its own. Uses the stems."
         case .vocalHandoff: "The next song comes in as an instrumental; its vocals only start once the outgoing song is gone, so two singers never clash. Uses the stems."
         case .stemBlend: "The club blend: both songs play together, the basslines swap in the middle, and the next song's vocals wait until the outgoing song is gone. Uses the stems."
+        case .vocalsOut: "The next song's intro plays in full while the outgoing song is down to its vocals alone, then a hard cut. Uses the stems."
+        case .vocalsDrumsOut: "The next song's intro plays in full while the outgoing song is down to its vocals and drums, then a hard cut. Uses the stems."
         }
     }
 

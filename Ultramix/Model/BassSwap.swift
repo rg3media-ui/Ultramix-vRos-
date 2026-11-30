@@ -30,12 +30,25 @@ nonisolated extension TransitionStyle {
     var swapsBass: Bool { self == .bassSwap || self == .stemBlend }
     /// The next record's vocals wait until the outgoing record is gone.
     var holdsVocals: Bool { self == .vocalHandoff || self == .stemBlend }
+    /// The stems the outgoing song keeps over the transition, the others
+    /// silent; nil for a style that does not thin it.
+    var outgoingKeeps: Set<Stem>? {
+        switch self {
+        case .vocalsOut: [.vocals]
+        case .vocalsDrumsOut: [.vocals, .drums]
+        default: nil
+        }
+    }
+
     /// Whether the style writes stem automation - and so needs its songs
     /// separated.
-    var usesStems: Bool { swapsBass || holdsVocals }
+    var usesStems: Bool { swapsBass || holdsVocals || outgoingKeeps != nil }
 
     /// The stems whose volume the style writes.
-    var movedStems: [Stem] { (swapsBass ? [.bass] : []) + (holdsVocals ? [.vocals] : []) }
+    var movedStems: [Stem] {
+        if let keeps = outgoingKeeps { return Stem.allCases.filter { !keeps.contains($0) } }
+        return (swapsBass ? [.bass] : []) + (holdsVocals ? [.vocals] : [])
+    }
 }
 
 nonisolated extension MixDocument {
@@ -90,6 +103,20 @@ nonisolated extension MixDocument {
                 clips[i].parts[.bass].automation.setNodes(.volume, existing + [
                     AutomationNode(beat: swap - anchor, value: before <= silent ? rest : before),
                     AutomationNode(beat: swap - anchor, value: silent),
+                ])
+            }
+        }
+        if let keeps = style.outgoingKeeps, let i = editable(outgoing) {
+            // The outgoing song thinned to what it keeps from the start of
+            // the transition; its end is the hard cut.
+            let anchor = Double(clips[i].anchorBeat)
+            for stem in Stem.allCases where !keeps.contains(stem) {
+                let existing = clips[i].parts[stem].automation.volume
+                let before = existing.last { $0.beat < start - anchor - margin }?.value ?? rest
+                clips[i].parts[stem].automation.setNodes(.volume, existing + [
+                    AutomationNode(beat: start - anchor, value: before <= silent ? rest : before),
+                    AutomationNode(beat: start - anchor, value: silent),
+                    AutomationNode(beat: end - anchor, value: silent),
                 ])
             }
         }

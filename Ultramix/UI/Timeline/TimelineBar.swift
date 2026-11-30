@@ -235,7 +235,7 @@ struct StatusLine: View {
         let beats = Int(last.length)
         return ranges.count > 1
             ? "\(ranges.count) parts selected - open Mix Selection at the top and click a style to mix them: the earlier track goes out over its part, the other comes in over its own."
-            : "\(beats) beats selected - open Mix Selection at the top and click a style to mix this part. ⇧-drag on another track to select its part too. Right-click to copy or cut the audio or the automation."
+            : "\(beats) beats selected - Delete chops it out and closes the gap. Mix Selection at the top mixes it. Right-click to copy or cut the audio or the automation. ⇧-drag on another track to select its part too."
     }
 
     var body: some View {

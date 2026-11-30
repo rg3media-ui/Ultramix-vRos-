@@ -1197,7 +1197,10 @@ struct TimelinePanel: View {
                 }
                 Divider()
                 Button("Duplicate") { session.duplicateRange() }
-                Button("Delete") { session.deleteRange() }
+                // Chopping a part out of a song: the rest and the mix after
+                // it close up. Or the part out and the gap kept.
+                Button("Delete & Close Gap") { session.deleteRange() }
+                Button("Delete, Leave Gap") { session.deleteRangeLeavingGap() }
                 Button("Split at Selection") { session.splitAtRange() }
                 Button("Crop to Selection") { session.cropToRange() }
                 Divider()
@@ -1408,7 +1411,7 @@ struct TimelinePanel: View {
         if Self.inTitle(p, rect) {
             return "\(clip.title): drag here to move the track. Double-click for its beatgrid. Right-click for its options."
         }
-        return "Drag across the track to select part of it, then mix it from Mix Selection at the top, or right-click to copy, cut or add effects. ⇧-drag to select a part on a second track."
+        return "Drag across the track to select part of it: Delete chops it out and closes the gap, Mix Selection at the top mixes it, right-click to copy, cut or add effects. ⇧-drag to select a part on a second track."
     }
 
     private func hover(_ phase: HoverPhase, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
@@ -1487,7 +1490,19 @@ struct TimelinePanel: View {
         let lane = layout.lane(atY: location.y)
         let beat = max(0, layout.beat(location.x))
         if let id = UUID(uuidString: text) {
-            session.addTrack(id, lane: lane, startBeat: beat)
+            // Several tracks dragged at once - or one of several selected in
+            // the library - go in together, in the order the library lists
+            // them, each mixed into the next.
+            var ids = items.compactMap { UUID(uuidString: $0) }
+            if ids.count == 1, library.selection.count > 1, library.selection.contains(id) {
+                let listed = library.shownOrder.filter { library.selection.contains($0) }
+                ids = listed + library.selection.subtracting(listed).sorted { $0.uuidString < $1.uuidString }
+            }
+            if ids.count > 1 {
+                session.addTracksChained(ids, lane: lane, startBeat: beat)
+            } else {
+                session.addTrack(id, lane: lane, startBeat: beat)
+            }
             return true
         }
         guard let songID = AppleMusicDrag.id(text),

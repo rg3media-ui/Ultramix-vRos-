@@ -246,6 +246,11 @@ nonisolated extension TransitionStyle {
         case .bassSwap, .vocalHandoff, .stemBlend:
             // Both at full level through the middle; the stems do the rest.
             TransitionMoves(outgoing: TransitionSide(volume: .late50), incoming: TransitionSide(volume: .quick))
+        case .vocalsOut, .vocalsDrumsOut:
+            // No fade on either side: the next intro in full from the
+            // start, the outgoing song's stems thinned, then its end - a
+            // hard cut.
+            TransitionMoves(outgoing: TransitionSide(volume: .none), incoming: TransitionSide(volume: .none))
         }
     }
 }

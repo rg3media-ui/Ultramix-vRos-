@@ -1001,11 +1001,50 @@ final class MixSession {
         rangeSelection = nil
     }
 
+    /// Delete: the marked stretch out of the song and the gap closed - the
+    /// rest of the song and the mix after it move back (RangeEdit.swift).
     func deleteRange() {
+        guard let range = activeRange else { return }
+        let grids = grids
+        perform { try $0.deleteRangeClosingGap(range, grids: grids) }
+        rangeSelection = nil
+    }
+
+    /// The marked stretch out, the gap left where it was.
+    func deleteRangeLeavingGap() {
         guard let range = activeRange else { return }
         let grids = grids
         perform { try $0.deleteRange(range, grids: grids) }
         rangeSelection = nil
+    }
+
+    /// Tracks dropped together on the timeline: the first where it was
+    /// dropped, each of the others after the one before, overlapping it by
+    /// Auto Mix's length (32 beats for the whole overlap), and every one
+    /// mixed into the next as Auto Mix mixes a drop. One undo step.
+    func addTracksChained(_ ids: [UUID], lane: Int?, startBeat: Double) {
+        guard let first = ids.first else { return }
+        guard ids.allSatisfy({ library.grid(for: $0) != nil }) else {
+            message = "Not every one of these tracks has a beatgrid yet - wait for their analysis to finish."
+            return
+        }
+        let library = library
+        let before = document
+        let overlap = BeatmixLength(rawValue: autoMixBeats > 0 ? autoMixBeats : 32) ?? .beats32
+        var added: [UUID] = []
+        perform { document in
+            added = []
+            guard let grid = library.grid(for: first) else { return }
+            added.append(try document.addClip(trackID: first, grid: grid, lane: lane, startBeat: startBeat, grids: grids))
+            for id in ids.dropFirst() {
+                guard let grid = library.grid(for: id) else { continue }
+                added.append(try document.addClip(trackID: id, grid: grid, beatmix: overlap, grids: grids))
+            }
+        }
+        guard !added.isEmpty, document.clips.contains(where: { $0.id == added[0] }) else { return }
+        remix(Set(added), from: before)
+        selection = Set(added)
+        tool = .clips
     }
 
     /// Pastes what was copied with its start at the playhead, on the grid's
