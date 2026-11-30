@@ -105,6 +105,132 @@ nonisolated extension MixDocument {
     }
 }
 
+// MARK: - A stretch's automation
+
+/// Everything drawn over a stretch of a clip - each kind, on the clip's own
+/// row and on each stem's - to be put over a stretch of another clip, so
+/// the two match.
+nonisolated struct AutomationClipboard: Sendable, Equatable {
+    struct Row: Sendable, Equatable {
+        var part: Stem?
+        var kind: AutomationKind
+        /// Beats from the stretch's start; the first is at 0 and the last
+        /// at `length`, with the curve's values there.
+        var nodes: [AutomationNode]
+    }
+    var length: Double
+    /// The lane it came from: where Paste looks for a clip when none is
+    /// marked or selected.
+    var lane: Int
+    var rows: [Row]
+}
+
+nonisolated extension MixDocument {
+    /// The automation over a marked stretch, row by row, kind by kind: the
+    /// curve's points inside it, and its values at either end, so pasted
+    /// elsewhere it plays exactly the same. Rows with nothing drawn are left
+    /// out - pasting them would draw what was not there.
+    func copiedAutomation(_ range: ClipRange, grids: GridLookup) throws -> AutomationClipboard {
+        guard let held = heldRange(range, grids: grids), let i = index(of: held.clip) else {
+            throw EditError("Select at least a beat inside the clip.")
+        }
+        let anchor = Double(clips[i].anchorBeat)
+        let (low, high) = (held.start - anchor, held.end - anchor)
+        var rows: [AutomationClipboard.Row] = []
+        for part in [nil] + Stem.allCases.map(Optional.some) {
+            let drawn = automation(i, part)
+            for kind in AutomationKind.allCases {
+                guard !drawn.nodes(kind).isEmpty || drawn.gestures.contains(where: { $0.kind == kind }) else { continue }
+                let curve = AutomationCurve(kind: kind, automation: drawn)
+                let inside = curve.points.filter { $0.beat > low + 1e-9 && $0.beat < high - 1e-9 }
+                let nodes = [AutomationNode(beat: 0, value: curve.value(at: low))]
+                    + inside.map { AutomationNode(beat: $0.beat - low, value: $0.value, tension: $0.tension) }
+                    + [AutomationNode(beat: high - low, value: curve.value(at: high))]
+                rows.append(AutomationClipboard.Row(part: part, kind: kind, nodes: nodes))
+            }
+        }
+        guard !rows.isEmpty else { throw EditError("Nothing is drawn on that stretch to copy.") }
+        return AutomationClipboard(length: high - low, lane: clips[i].lane, rows: rows)
+    }
+
+    /// Puts copied automation on a clip from timeline `beat` on, row by row
+    /// and kind by kind, in place of what was there over that stretch; the
+    /// curves on either side stay as they were. What would fall outside the
+    /// clip is left out.
+    mutating func pasteAutomation(_ board: AutomationClipboard, into id: UUID, atBeat beat: Double,
+                                  grids: GridLookup) throws {
+        guard let i = index(of: id), let shape = geometry(clips[i], grids) else {
+            throw EditError("There is no clip to paste the automation on.")
+        }
+        guard !clips[i].locked else {
+            throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
+        }
+        let anchor = Double(clips[i].anchorBeat)
+        let span = (shape.start - anchor)...(shape.end - anchor)
+        let (low, high) = (beat - anchor, beat - anchor + board.length)
+        guard low < span.upperBound, high > span.lowerBound else {
+            throw EditError("The stretch lies outside the clip - put the playhead over it.")
+        }
+        let margin = Self.crossfadeGuard
+        for row in board.rows {
+            let drawn = automation(i, row.part)
+            let curve = AutomationCurve(kind: row.kind, automation: drawn)
+            let kept = drawn.nodes(row.kind).filter { $0.beat < low - margin - 1e-9 || $0.beat > high + margin + 1e-9 }
+            let pasted = row.nodes.map { AutomationNode(beat: low + $0.beat, value: $0.value, tension: $0.tension) }
+                .filter { span.contains($0.beat) }
+            // Guards just outside, so the curve before and after is as it was.
+            let nodes = kept + [AutomationNode(beat: low - margin, value: curve.value(at: low - margin))] + pasted
+                + [AutomationNode(beat: high + margin, value: curve.value(at: high + margin))]
+            if let part = row.part {
+                clips[i].parts[part].automation.setNodes(row.kind, nodes)
+            } else {
+                clips[i].automation.setNodes(row.kind, nodes)
+            }
+        }
+    }
+
+    /// Takes away everything drawn over a marked stretch, every row and
+    /// kind, the curves either side kept.
+    mutating func clearAutomation(_ range: ClipRange, grids: GridLookup) throws {
+        guard let held = heldRange(range, grids: grids), let i = index(of: held.clip) else {
+            throw EditError("Select at least a beat inside the clip.")
+        }
+        guard !clips[i].locked else {
+            throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
+        }
+        let anchor = Double(clips[i].anchorBeat)
+        let (low, high) = (held.start - anchor, held.end - anchor)
+        for part in [nil] + Stem.allCases.map(Optional.some) {
+            let drawn = automation(i, part)
+            for kind in AutomationKind.allCases where !drawn.nodes(kind).isEmpty {
+                let curve = AutomationCurve(kind: kind, automation: drawn)
+                let kept = drawn.nodes(kind).filter { $0.beat < low - 1e-9 || $0.beat > high + 1e-9 }
+                // The level either side, flat across the gap - to the end of
+                // the stretch, then whatever came after.
+                let nodes = kept + [AutomationNode(beat: low, value: curve.value(at: low)),
+                                    AutomationNode(beat: high, value: curve.value(at: low)),
+                                    AutomationNode(beat: high, value: curve.value(at: high))]
+                if let part {
+                    clips[i].parts[part].automation.setNodes(kind, nodes)
+                } else {
+                    clips[i].automation.setNodes(kind, nodes)
+                }
+            }
+        }
+    }
+}
+
+nonisolated extension ClipClipboard {
+    /// The audio alone: the same stretch with nothing drawn on it, its
+    /// stems' levels and mutes kept.
+    var audioOnly: ClipClipboard {
+        var board = self
+        board.clip.automation = ClipAutomation()
+        for stem in Stem.allCases { board.clip.parts[stem].automation = ClipAutomation() }
+        return board
+    }
+}
+
 // MARK: - A value typed in
 
 nonisolated extension AutomationKind {

@@ -153,7 +153,9 @@ final class MixSession {
             // A stem row belongs to the clip it was picked on.
             if selection != oldValue { selectedPart = nil }
             // So does a marked stretch: another clip picked lets go of it.
-            if let range = rangeSelection, selection != [range.clip] { rangeSelection = nil }
+            if rangeSelections.contains(where: { !selection.contains($0.clip) }) {
+                rangeSelections.removeAll { !selection.contains($0.clip) }
+            }
         }
     }
     /// The stem row the selected clip was picked on, in an expanded lane:
@@ -685,7 +687,28 @@ final class MixSession {
 
     /// The stretch marked on the timeline, in timeline beats. Picking
     /// another clip lets go of it (`selection`).
-    var rangeSelection: ClipRange?
+    var rangeSelection: ClipRange? {
+        get { rangeSelections.last }
+        set { rangeSelections = newValue.map { [$0] } ?? [] }
+    }
+    /// Every stretch marked, at most one per clip - ⇧-dragging in another
+    /// clip adds one. The last is the one Copy, Cut and the rest work on;
+    /// a transition goes over all of them (`applyTransitionToRanges`).
+    var rangeSelections: [ClipRange] = []
+
+    /// Marks a stretch on a clip, in place of the one it had; with `adding`
+    /// the other clips keep theirs.
+    func markRange(_ range: ClipRange, adding: Bool) {
+        var ranges = adding ? rangeSelections.filter { $0.clip != range.clip } : []
+        ranges.append(range)
+        if ranges != rangeSelections { rangeSelections = ranges }
+    }
+
+    /// The marked stretches as they can be used, in the order marked.
+    var activeRanges: [ClipRange] {
+        let grids = grids
+        return rangeSelections.compactMap { document.heldRange($0, grids: grids) }
+    }
     /// What was copied last, for Paste. Kept for the session; not the
     /// system's pasteboard, which a clip means nothing to.
     private(set) var clipboard: ClipClipboard?
@@ -697,9 +720,87 @@ final class MixSession {
     var pointSelection: AutomationSelection?
     /// Points copied last (PointEdit.swift).
     private(set) var pointClipboard: PointClipboard?
-    /// Which was copied last, a stretch of clip or points: Paste puts that.
-    private enum Copied { case clip, points }
+    /// A stretch's automation copied last, without its audio.
+    private(set) var automationClipboard: AutomationClipboard?
+    /// Which was copied last - a stretch of clip, points, or a stretch's
+    /// automation: Paste puts that.
+    private enum Copied { case clip, points, automation }
     @ObservationIgnored private var lastCopied: Copied = .clip
+
+    // MARK: Audio or automation
+
+    /// Copies the marked stretch's audio alone - the clip without anything
+    /// drawn on it.
+    func copyAudio() {
+        guard copyRange(), let board = clipboard else { return }
+        clipboard = board.audioOnly
+    }
+
+    /// Copies the automation over the marked stretch, every row and kind,
+    /// without the audio - for putting the same moves on another lane.
+    @discardableResult
+    func copyAutomation() -> Bool {
+        guard let range = activeRange else {
+            message = "Mark a stretch of a clip to copy its automation."
+            return false
+        }
+        do {
+            automationClipboard = try document.copiedAutomation(range, grids: grids)
+            lastCopied = .automation
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Copies the automation over the marked stretch and takes it away; the
+    /// audio stays.
+    func cutAutomation() {
+        guard let range = activeRange, copyAutomation() else { return }
+        let grids = grids
+        perform { try $0.clearAutomation(range, grids: grids) }
+    }
+
+    /// Puts copied automation down: from the start of a stretch marked on
+    /// another clip - mark the same bars on the other lane to make them
+    /// match - or else at the playhead, on the selected clip there or the
+    /// clip under it on the lane it came from.
+    func pasteAutomation() {
+        guard let board = automationClipboard else { return }
+        let grids = grids
+        let target: (clip: UUID, beat: Double)
+        if let range = activeRange {
+            target = (range.clip, range.start)
+        } else {
+            let playhead = playheadBeat()
+            let under = document.clips.filter { clip in
+                document.geometry(clip, grids).map { $0.start <= playhead && playhead < $0.end } ?? false
+            }
+            guard let clip = under.first(where: { selection.contains($0.id) })
+                ?? under.first(where: { $0.lane == board.lane }) ?? under.first else {
+                message = "Mark a stretch on a clip, or put the playhead over one, to paste the automation there."
+                return
+            }
+            target = (clip.id, playhead)
+        }
+        perform { try $0.pasteAutomation(board, into: target.clip, atBeat: target.beat, grids: grids) }
+        if board.rows.contains(where: { $0.part != nil }) { separateForStemSwitches() }
+    }
+
+    var canPasteAutomation: Bool { automationClipboard != nil }
+
+    /// The transition chosen under Transition, written over the marked
+    /// stretches: an outro marked on one clip and an intro on another, or
+    /// one stretch (MixDocument.applyTransition). One undo step.
+    func applyTransitionToRanges(_ choice: TransitionChoice? = nil) {
+        let ranges = activeRanges
+        guard !ranges.isEmpty else { return }
+        let use = choice ?? .preset(transitionStyle)
+        let grids = grids
+        perform { try $0.applyTransition(use, over: ranges, grids: grids) }
+        if case .preset(let style) = use, style.usesStems { separateForStemSwitches() }
+    }
 
     private var hasPoints: Bool { !(pointSelection?.isEmpty ?? true) }
 
@@ -727,10 +828,20 @@ final class MixSession {
 
     /// ⌘V: what was copied last, at the playhead.
     func paste() {
-        if lastCopied == .points { pastePoints() } else { pasteClipboard() }
+        switch lastCopied {
+        case .points: pastePoints()
+        case .automation: pasteAutomation()
+        case .clip: pasteClipboard()
+        }
     }
 
-    var canPasteAnything: Bool { lastCopied == .points ? pointClipboard != nil : clipboard != nil }
+    var canPasteAnything: Bool {
+        switch lastCopied {
+        case .points: pointClipboard != nil
+        case .automation: automationClipboard != nil
+        case .clip: clipboard != nil
+        }
+    }
 
     /// Copied points onto the clip at the playhead: the selected clip if it
     /// is there, else the clip under the playhead on the lane they came
@@ -1039,6 +1150,11 @@ final class MixSession {
         if let mark = selectedMark {
             perform { try $0.apply(.preset(chosen), toMark: mark, grids: grids) }
             if chosen.usesStems { separateForStemSwitches() }
+            return
+        }
+        // Stretches marked by hand: the transition goes exactly there.
+        if !activeRanges.isEmpty {
+            applyTransitionToRanges(.preset(chosen))
             return
         }
         let ids = selection.isEmpty ? nil : selection

@@ -230,6 +230,20 @@ struct MixCommands: Commands {
                 if Self.typing { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) } else { session?.paste() }
             }
             .keyboardShortcut("v")
+            Divider()
+            // A marked stretch's automation alone, to put the same moves on
+            // another lane: mark the same bars there and paste.
+            Button("Copy Automation Only") { session?.copyAutomation() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(session?.activeRange == nil)
+            Button("Copy Audio Only") { session?.copyAudio() }
+                .disabled(session?.activeRange == nil)
+            Button("Cut Automation Only") { session?.cutAutomation() }
+                .keyboardShortcut("x", modifiers: [.command, .option])
+                .disabled(session?.activeRange == nil)
+            Button("Paste Automation") { session?.pasteAutomation() }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(!(session?.canPasteAutomation ?? false))
             Button("Select All") {
                 if Self.typing {
                     NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)

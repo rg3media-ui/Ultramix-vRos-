@@ -258,6 +258,76 @@ nonisolated extension MixDocument {
             TransitionMark(start: transition.start - anchor, end: transition.end - anchor, style: style))
     }
 
+    // MARK: - Over marked stretches
+
+    /// Writes a transition over stretches marked by hand rather than over
+    /// an overlap.
+    ///
+    /// Two stretches, on two clips: the clip that starts first is the one
+    /// going out, and its side of the transition is written over its own
+    /// stretch - an outro - and the other's side over the other's - an
+    /// intro. They need not line up: each side is written where it was
+    /// marked. A bar goes over the two together.
+    ///
+    /// One stretch: over an overlap, both sides are written there, as a bar
+    /// drawn in the strip would. Anywhere else only that clip's side: going
+    /// out if the stretch is nearer its end, coming in if nearer its start.
+    ///
+    /// Returns how many clips were written on. Locked clips keep theirs.
+    @discardableResult
+    mutating func applyTransition(_ choice: TransitionChoice, over ranges: [ClipRange], grids: GridLookup) throws -> Int {
+        let held = ranges.compactMap { heldRange($0, grids: grids) }
+        guard !held.isEmpty else { throw EditError("Mark a stretch of at least a beat on a clip first.") }
+        guard held.contains(where: { editable($0.clip) != nil }) else {
+            throw EditError(held.count == 1 ? "The clip is locked." : "The clips are locked.")
+        }
+        func start(_ range: ClipRange) -> Double {
+            index(of: range.clip).flatMap { geometry(clips[$0], grids)?.start } ?? range.start
+        }
+        if held.count >= 2 {
+            let sorted = held.sorted { start($0) < start($1) }
+            let (out, into) = (sorted[0], sorted[1])
+            guard let o = index(of: out.clip), let n = index(of: into.clip) else { return 0 }
+            apply(choice.moves, clip: out.clip, from: out.start, to: out.end, incoming: false)
+            apply(choice.moves, clip: into.clip, from: into.start, to: into.end, incoming: true)
+            let span = Transition(outgoing: out.clip, incoming: into.clip, outgoingLane: clips[o].lane,
+                                  incomingLane: clips[n].lane, start: min(out.start, into.start),
+                                  end: max(out.end, into.end))
+            if case .preset(let style) = choice, style.usesStems {
+                writeStemMoves(style, outgoing: out.clip, incoming: into.clip, from: span.start, to: span.end, on: true)
+            }
+            markOver(span, choice)
+            return [out.clip, into.clip].filter { editable($0) != nil }.count
+        }
+        let range = held[0]
+        if let overlap = transition(over: range.start, range.end, grids: grids),
+           overlap.outgoing == range.clip || overlap.incoming == range.clip {
+            write(choice, overlap, from: range.start, to: range.end)
+            markOver(Transition(outgoing: overlap.outgoing, incoming: overlap.incoming,
+                                outgoingLane: overlap.outgoingLane, incomingLane: overlap.incomingLane,
+                                start: range.start, end: range.end), choice)
+            return 2
+        }
+        guard let i = index(of: range.clip), let shape = geometry(clips[i], grids) else { return 0 }
+        let incoming = range.start - shape.start < shape.end - range.end
+        apply(choice.moves, clip: range.clip, from: range.start, to: range.end, incoming: incoming)
+        return editable(range.clip) == nil ? 0 : 1
+    }
+
+    /// A bar over `transition` that writes `choice`.
+    private mutating func markOver(_ transition: Transition, _ choice: TransitionChoice) {
+        switch choice {
+        case .preset(let style):
+            setMark(over: transition, style: style)
+        case .custom(let moves):
+            setMark(over: transition, style: nil)
+            if let owner = editable(transition.incoming) ?? editable(transition.outgoing),
+               let last = clips[owner].automation.transitions.indices.last {
+                clips[owner].automation.transitions[last].custom = moves
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private func locate(_ ref: MarkRef) -> (Int, Int)? {

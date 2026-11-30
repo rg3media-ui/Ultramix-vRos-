@@ -103,10 +103,10 @@ struct TimelinePanel: View {
         /// Pressed in a clip's body, below its title strip: a click puts the
         /// playhead there, a drag marks a stretch of the clip from `start`
         /// (RangeEdit.swift).
-        case pendingRange(id: UUID, start: Double)
+        case pendingRange(id: UUID, start: Double, adding: Bool)
         /// Dragging a lane's lower edge: its height as the drag began.
         case laneEdge(lane: Int, startHeight: CGFloat, startY: CGFloat)
-        case range(id: UUID, start: Double)
+        case range(id: UUID, start: Double, adding: Bool)
         case trim(id: UUID, edge: ClipEdge, started: Bool)
         case tempo(id: UUID, origin: Double, startY: CGFloat, started: Bool)
         case tempoAnchor(id: UUID)
@@ -664,23 +664,28 @@ struct TimelinePanel: View {
                 session.beatgridRequest = BeatgridRequest(id: trackID)
                 return .nothing
             }
-            if modifiers.contains(.shift) {
+            let rect = layout.rect(for: clip.geometry, lane: lane)
+            let body = !Self.inTitle(p, rect)
+            if modifiers.contains(.shift) && body {
+                // ⇧ in a body: a stretch on this clip as well as the ones
+                // marked on others - an outro here, an intro there.
+                session.selection.insert(clip.id)
+            } else if modifiers.contains(.shift) {
                 if session.selection.contains(clip.id) { session.selection.remove(clip.id) } else { session.selection.insert(clip.id) }
             } else {
-                if !session.selection.contains(clip.id) { session.selection = [clip.id] }
+                if !session.selection.contains(clip.id) || body { session.selection = [clip.id] }
                 // Its row: a stem's in an expanded lane, which the inspector's
                 // gain and mute then work on; the clip's own otherwise.
                 if session.selection == [clip.id] { session.selectedPart = layout.part(atY: p.y, lane: lane) }
             }
-            let rect = layout.rect(for: clip.geometry, lane: lane)
             let edge = min(8, rect.width / 4)
             if p.x - rect.minX < edge { return .trim(id: clip.id, edge: .start, started: false) }
             if rect.maxX - p.x < edge { return .trim(id: clip.id, edge: .end, started: false) }
             // The title strip takes hold of the clip and moves it; the body
-            // below it is time, and a drag there marks a stretch. ⇧ is
-            // adding to the selection, wherever it is pressed.
-            if !modifiers.contains(.shift), !Self.inTitle(p, rect) {
-                return .pendingRange(id: clip.id, start: rangeSnap(beat))
+            // below it is time, and a drag there marks a stretch - with ⇧,
+            // as well as the stretches marked on other clips.
+            if body {
+                return .pendingRange(id: clip.id, start: rangeSnap(beat), adding: modifiers.contains(.shift))
             }
             let anchor = session.document.clips.first { $0.id == clip.id }?.anchorBeat ?? 0
             return .pendingClip(id: clip.id, grab: beat - Double(anchor))
@@ -804,12 +809,12 @@ struct TimelinePanel: View {
                                            expanded: layout.laneOrder.map { layout.expanded.contains($0) },
                                            stems: layout.stems.count, scales: layout.scalesInOrder)
             if session.laneScales[lane] != scale { session.laneScales[lane] = scale }
-        case .pendingRange(let id, let start):
+        case .pendingRange(let id, let start, let adding):
             guard moved > 3 else { return }
-            self.drag = .range(id: id, start: start)
-            markRange(id, from: start, to: rangeSnap(layout.beat(p.x)))
-        case .range(let id, let start):
-            markRange(id, from: start, to: rangeSnap(layout.beat(p.x)))
+            self.drag = .range(id: id, start: start, adding: adding)
+            markRange(id, from: start, to: rangeSnap(layout.beat(p.x)), adding: adding)
+        case .range(let id, let start, let adding):
+            markRange(id, from: start, to: rangeSnap(layout.beat(p.x)), adding: adding)
         case .trim(let id, let edge, let started):
             if !started {
                 guard moved > 1 else { return }
@@ -949,14 +954,15 @@ struct TimelinePanel: View {
             if hypot(value.translation.width, value.translation.height) < 3 {
                 session.seek(toBeat: max(0, layout.beat(value.location.x)))
             }
-        case .pendingRange(_, let start):
+        case .pendingRange(_, let start, let adding):
             // Only a click: it lets go of a marked stretch and puts the
             // playhead on the grid line there - which is where Paste goes.
-            session.rangeSelection = nil
+            // A ⇧-click keeps the stretches there are.
+            if !adding { session.rangeSelection = nil }
             session.seek(toBeat: max(0, start))
         case .range:
-            // Held to the clip and to whole beats; nothing if under a beat.
-            session.rangeSelection = session.activeRange
+            // Held to their clips and to whole beats; under a beat is none.
+            session.rangeSelections = session.activeRanges
         case .draw:
             // A draft exists only when a quarter beat or more of it lies on
             // the clip (see MixDocument.clippedGesture).
@@ -1032,9 +1038,8 @@ struct TimelinePanel: View {
         return (beat / step).rounded() * step
     }
 
-    private func markRange(_ id: UUID, from start: Double, to end: Double) {
-        let range = ClipRange(clip: id, start: min(start, end), end: max(start, end))
-        if session.rangeSelection != range { session.rangeSelection = range }
+    private func markRange(_ id: UUID, from start: Double, to end: Double, adding: Bool) {
+        session.markRange(ClipRange(clip: id, start: min(start, end), end: max(start, end)), adding: adding)
     }
 
     /// Whether a drag from this clip may start moving: not with the move
@@ -1166,8 +1171,31 @@ struct TimelinePanel: View {
             // show, then what can be written over its intro and outro.
             let marked = session.activeRange.map { $0.clip == clip.id } ?? false
             if marked {
-                Button("Cut") { session.cutRange() }
-                Button("Copy") { session.copyRange() }
+                // The audio, its automation, or both.
+                Button("Copy Audio + Automation") { session.copyRange() }
+                Button("Copy Audio Only") { session.copyAudio() }
+                Button("Copy Automation Only") { session.copyAutomation() }
+                Button("Cut Audio + Automation") { session.cutRange() }
+                Button("Cut Automation Only") { session.cutAutomation() }
+                    .disabled(clip.locked)
+                Button("Paste Automation Here") { session.pasteAutomation() }
+                    .disabled(!session.canPasteAutomation || clip.locked)
+                Divider()
+                // A transition over the stretch - or over this one and the
+                // stretch marked on another clip (⇧-drag to mark both).
+                let count = session.activeRanges.count
+                Button("Apply \(session.transitionStyle.title) to \(count > 1 ? "Both Stretches" : "Stretch")") {
+                    session.applyTransitionToRanges()
+                }
+                Menu("Transition on \(count > 1 ? "Both Stretches" : "Stretch")") {
+                    ForEach(TransitionStyle.allCases) { style in
+                        Button(style.title) {
+                            session.transitionStyle = style
+                            session.applyTransitionToRanges()
+                        }
+                    }
+                }
+                Divider()
                 Button("Duplicate") { session.duplicateRange() }
                 Button("Delete") { session.deleteRange() }
                 Button("Split at Selection") { session.splitAtRange() }

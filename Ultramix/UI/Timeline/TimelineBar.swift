@@ -134,7 +134,16 @@ struct TimelineBar: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Auto Mix length - the whole overlap, or its last 8, 16, 32 or 64 beats - and the style it writes. Bass Swap, Vocal Handoff and Stem Blend mix with the stems.")
+            .help("Auto Mix length - the whole overlap, or its last 8, 16, 32 or 64 beats - and the style it writes. Bass Swap, Vocal Handoff and Stem Blend mix with the stems. With stretches marked, the style chosen here is what Apply writes there.")
+            // With stretches marked - the outro on one clip, the intro on
+            // another (⇧-drag) - choose the style above, then confirm here.
+            if !session.rangeSelections.isEmpty {
+                Button("Apply to \(session.rangeSelections.count > 1 ? "Stretches" : "Stretch")") {
+                    session.applyTransitionToRanges()
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Write \(session.transitionStyle.title) over the marked stretches: the clip that starts first fades out over its stretch, the other comes in over its own. ⇧⌘X does the same.")
+            }
 
             Spacer(minLength: 8)
 

@@ -7,6 +7,10 @@
 //  go down with it; push the vocals and the drums up and the bass and the
 //  rest go down. Pushed down, a stem only goes down itself.
 //
+//  A push up is a push for the others only: the stem pushed up plays at its
+//  untouched level, never louder - the mix keeps its loudness and only the
+//  balance changes.
+//
 //  It is worked out when the mix is played, not written into the mix: each
 //  stem plays its own curve, and a stem that is not pushed up at that
 //  moment plays it lowered by `duckPerDB` for every dB the most pushed-up
@@ -67,7 +71,11 @@ nonisolated extension ClipParts {
             var ducked = false
             let nodes = beats.map { beat -> AutomationNode in
                 let own = curves[stem.rawValue].value(at: beat)
-                guard push(stem, beat) <= StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
+                // Pushed up: untouched, not louder.
+                guard push(stem, beat) <= StemFocus.threshold else {
+                    ducked = true
+                    return AutomationNode(beat: beat, value: min(own, rest))
+                }
                 let most = pushers.filter { $0 != stem }.map { push($0, beat) }.max() ?? 0
                 guard most > StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
                 ducked = true

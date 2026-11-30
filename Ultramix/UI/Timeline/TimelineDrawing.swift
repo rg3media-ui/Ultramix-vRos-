@@ -106,14 +106,20 @@ struct TimelineSnapshot {
     /// The stretch of a clip marked for Copy, Cut and Delete, as dragged -
     /// timeline beats (RangeEdit.swift).
     var range: ClipRange?
+    /// Every stretch marked, one per clip (the last of them is `range`).
+    var ranges: [ClipRange] = []
     /// The point being dragged: its value is written beside it.
     var readout: NodeReadout?
+    /// Stem Focus is on: a stem's tag pushed up reads as the others' drop.
+    var stemFocus = false
 
     init(session: MixSession, library: Library, tool: TimelineTool, draft: DraftGesture?,
          selection: AutomationSelection? = nil, marquee: CGRect? = nil, accent: Color = .accentColor,
          draftMark: ClosedRange<Double>? = nil, readout: NodeReadout? = nil) {
         self.readout = readout
         range = session.rangeSelection
+        ranges = session.rangeSelections
+        stemFocus = session.stemFocus
         self.selection = selection
         self.marquee = marquee
         self.accent = accent
@@ -202,15 +208,18 @@ enum TimelineDrawing {
                 context.fill(Path(strip), with: .color(Color.black.opacity(0.16)))
             }
         }
-        guard let range = snapshot.range, range.end > range.start,
-              let clip = snapshot.clips.first(where: { $0.id == range.clip }) else { return }
-        let rect = layout.rect(for: clip.geometry, lane: clip.lane)
-        let x0 = max(layout.x(range.start), rect.minX)
-        let x1 = min(layout.x(range.end), rect.maxX)
-        guard x1 > x0 else { return }
-        let lit = CGRect(x: x0, y: rect.minY, width: x1 - x0, height: rect.height)
-        context.fill(Path(lit), with: .color(Color.white.opacity(0.2)))
-        context.stroke(Path(lit), with: .color(snapshot.accent), lineWidth: 1.5)
+        // Every marked stretch - one per clip, an outro on one and an intro
+        // on another for a transition between them.
+        for range in snapshot.ranges where range.end > range.start {
+            guard let clip = snapshot.clips.first(where: { $0.id == range.clip }) else { continue }
+            let rect = layout.rect(for: clip.geometry, lane: clip.lane)
+            let x0 = max(layout.x(range.start), rect.minX)
+            let x1 = min(layout.x(range.end), rect.maxX)
+            guard x1 > x0 else { continue }
+            let lit = CGRect(x: x0, y: rect.minY, width: x1 - x0, height: rect.height)
+            context.fill(Path(lit), with: .color(Color.white.opacity(0.2)))
+            context.stroke(Path(lit), with: .color(snapshot.accent), lineWidth: 1.5)
+        }
     }
 
     // MARK: - Background and grid
@@ -753,7 +762,13 @@ enum TimelineDrawing {
             // edge, and below near the top, so it is never cut off.
             if let readout = snapshot.readout, readout.clip == clip.id, readout.part == part, readout.kind == kind,
                readout.node == node {
-                let text = Text(kind.readout(node.value, onStem: part != nil))
+                // Under Stem Focus a stem pushed up is not louder: what moves
+                // is the others, so that is what the tag says.
+                let push = node.value - AutomationKind.volume.restValue
+                let focusing = snapshot.stemFocus && kind == .volume && part != nil && push > StemFocus.threshold
+                let words = focusing ? String(format: "Others %.1f dB", -StemFocus.duckPerDB * push)
+                                     : kind.readout(node.value, onStem: part != nil)
+                let text = Text(words)
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
                 let label = context.resolve(text)

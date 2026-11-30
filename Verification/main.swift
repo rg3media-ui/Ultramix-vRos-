@@ -2552,7 +2552,9 @@ section("auto crossfade: equal power over the overlap") {
           "both at −7.01 dB half way: \(out(middle)), \(into(middle))")
     let quarter = start + (end - start) / 4
     let power = pow(10, out(quarter) / 10) + pow(10, into(quarter) / 10)
-    check(abs(power - pow(10, -0.4)) < 1e-9, "power stays level at the quarter point: \(power)")
+    // Between points a point every four beats is bent, not exact: level to
+    // well under what can be heard.
+    check(abs(10 * log10(power / pow(10, -0.4))) < 0.05, "power stays level at the quarter point: \(power)")
     check(doc.clips.allSatisfy { $0.automation.pan.isEmpty && $0.automation.lowPass.isEmpty && $0.automation.highPass.isEmpty }, "a crossfade writes volume only")
     check(LanePlan(document: doc, lane: 0, grids: grids).volume.value(at: 250) == -4, "lane A rests once the outgoing clip ends")
     check(LanePlan(document: doc, lane: 1, grids: grids).volume.value(at: 100) == -4, "lane B rests before the incoming clip")
@@ -6886,14 +6888,15 @@ section("stem focus: a stem pushed up ducks the others") {
     func at(_ p: ClipParts, _ s: Stem, _ beat: Double) -> Double { AutomationCurve(kind: .volume, automation: p[s].automation).value(at: beat) }
     check(near(at(one, .drums, 12), rest - 12, 1e-6) && near(at(one, .bass, 12), rest - 12, 1e-6) && near(at(one, .other, 12), rest - 12, 1e-6),
           "vocals up 3: drums, bass and other down 12")
-    check(near(at(one, .vocals, 12), rest + 3, 1e-6) && one.vocals == parts.vocals, "the vocals themselves as drawn")
+    check(near(at(one, .vocals, 12), rest, 1e-6) && near(at(one, .vocals, 28), rest, 1e-6),
+          "the vocals themselves at their untouched level, not louder")
     check(near(at(one, .drums, 0), rest, 1e-6) && near(at(one, .drums, 30), rest, 1e-6) && near(at(one, .drums, 4), rest - 6, 0.01),
           "the ducking follows the push in and out")
 
     parts.drums.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 1), AutomationNode(beat: 24, value: rest + 1)])
     let two = parts.focused()
     check(near(at(two, .bass, 12), rest - 12, 1e-6) && near(at(two, .other, 12), rest - 12, 1e-6), "vocals and drums up: bass and other down by the bigger push")
-    check(near(at(two, .drums, 12), rest + 1, 1e-6) && near(at(two, .vocals, 12), rest + 3, 1e-6), "neither pushed stem is ducked")
+    check(near(at(two, .drums, 12), rest, 1e-6) && near(at(two, .vocals, 12), rest, 1e-6), "neither pushed stem is ducked, or louder")
 
     var down = ClipParts()
     down.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest - 6)])
@@ -6929,6 +6932,118 @@ section("lane geometry: lanes sized by hand, stem rows bigger or smaller") {
     let medium = LaneGeometry.rows(laneHeight: 300), large = LaneGeometry.rows(laneHeight: 300, stemScale: 2)
     check(medium == LaneGeometry.rows(laneHeight: 300, stemScale: 1) && large.stem > medium.stem
           && near(large.clip + 4 * large.stem, 300, 1e-9), "larger stem rows, still adding up to the lane")
+}
+
+section("transitions: a point every four beats, the shape's turns kept") {
+    let rise: (Double) -> Double = { $0 }
+    check(MixDocument.crossfadeTimes(length: 32, rise).count == 9, "32 beats: every 4")
+    check(MixDocument.crossfadeTimes(length: 8, rise).count == 3, "8 beats: the ends and the middle")
+    check(MixDocument.crossfadeTimes(length: 200, rise).count == 17, "never more than 17")
+    let late = MixDocument.crossfadeTimes(length: 8) { t in t <= 0.75 ? 1 : cos((t - 0.75) / 0.25 * .pi / 2) }
+    check(late.contains(0.75), "a late fade keeps its knee: \(late)")
+    let quick = MixDocument.crossfadeTimes(length: 8) { t in sin(min(t / 0.25, 1) * .pi / 2) }
+    check(quick.contains(0.25), "a quick rise keeps its top: \(quick)")
+
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    _ = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    _ = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
+    try! mix.autoCrossfade(nil, style: .crossfade, grids: grids)
+    check(mix.clips[0].automation.volume.count <= 12, "a 32-beat crossfade is a handful of points: \(mix.clips[0].automation.volume.count)")
+}
+
+section("stem focus: a stem pushed up stays at its level; only the others drop") {
+    let rest = AutomationKind.volume.restValue
+    var parts = ClipParts()
+    parts.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 3), AutomationNode(beat: 16, value: rest + 3)])
+    let focused = parts.focused()
+    func at(_ s: Stem, _ beat: Double) -> Double { AutomationCurve(kind: .volume, automation: focused[s].automation).value(at: beat) }
+    check(near(at(.vocals, 8), rest, 1e-9), "the vocals play untouched, not louder: \(at(.vocals, 8))")
+    check(near(at(.drums, 8), rest - 12, 1e-9) && near(at(.bass, 8), rest - 12, 1e-9), "the others 12 dB down")
+    var down = ClipParts()
+    down.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest - 6)])
+    check(down.focused() == down, "pushed down still lowers that stem alone")
+}
+
+section("transition over marked stretches: an outro on one clip, an intro on another") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let top = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let bottom = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 176, grids: grids)  // overlap 176…240
+    func volume(_ id: UUID) -> AutomationCurve { AutomationCurve(kind: .volume, automation: mix.clips.first { $0.id == id }!.automation) }
+    let rest = AutomationKind.volume.restValue
+    // The intro marked on the bottom (its first 32), the outro on the top (its last 16): marked in either order.
+    try! mix.applyTransition(.preset(.soft), over: [ClipRange(clip: bottom, start: 176, end: 208),
+                                                   ClipRange(clip: top, start: 224, end: 240)], grids: grids)
+    check(near(volume(top).value(at: 220), rest, 0.01) && volume(top).value(at: 240) == Automation.silenceDB
+          && volume(top).value(at: 232) < rest - 1, "the top fades over its own stretch only")
+    check(volume(bottom).value(at: 0) == Automation.silenceDB && near(volume(bottom).value(at: 32), rest, 0.01)
+          && volume(bottom).value(at: 16) < rest - 1, "the bottom comes in over its own")
+    let bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 176 && bars[0].end == 240, "one bar over both: \(bars)")
+
+    // One stretch over the overlap: both sides there.
+    var one = MixDocument()
+    let x = try! one.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let y = try! one.addClip(trackID: b, grid: grid, lane: 1, startBeat: 176, grids: grids)
+    try! one.applyTransition(.preset(.crossfade), over: [ClipRange(clip: x, start: 200, end: 232)], grids: grids)
+    check(!one.clips.first { $0.id == x }!.automation.volume.isEmpty && !one.clips.first { $0.id == y }!.automation.volume.isEmpty
+          && one.placedMarks(grids).map(\.start) == [200], "one stretch over an overlap: both sides, one bar")
+
+    // One stretch on a clip alone: its intro fades in, its outro out.
+    var lone = MixDocument()
+    let z = try! lone.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    try! lone.applyTransition(.preset(.soft), over: [ClipRange(clip: z, start: 0, end: 16)], grids: grids)
+    check(AutomationCurve(kind: .volume, automation: lone.clips[0].automation).value(at: 0) == Automation.silenceDB,
+          "near the start: it comes in")
+    var lone2 = MixDocument()
+    let w = try! lone2.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    try! lone2.applyTransition(.preset(.soft), over: [ClipRange(clip: w, start: 224, end: 240)], grids: grids)
+    check(AutomationCurve(kind: .volume, automation: lone2.clips[0].automation).value(at: 240) == Automation.silenceDB
+          && lone2.placedMarks(grids).isEmpty, "near the end: it goes out, with no bar")
+    check((try? lone2.applyTransition(.preset(.soft), over: [], grids: grids)) == nil, "nothing marked: nothing")
+}
+
+section("a stretch's automation copied to another lane, matching") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let top = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let bottom = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 0, grids: grids)
+    _ = mix.addAutomationNode(clip: top, kind: .lowPass, beat: 40, value: 1, grids: grids)
+    _ = mix.addAutomationNode(clip: top, kind: .lowPass, beat: 56, value: 0.3, grids: grids)
+    _ = mix.addAutomationNode(clip: top, part: .vocals, kind: .volume, beat: 48, value: -10, grids: grids)
+    _ = mix.addAutomationNode(clip: bottom, kind: .lowPass, beat: 100, value: 0.5, grids: grids)
+
+    let board = try! mix.copiedAutomation(ClipRange(clip: top, start: 32, end: 64), grids: grids)
+    check(board.length == 32 && board.rows.count == 2 && board.rows.contains { $0.part == .vocals && $0.kind == .volume }
+          && board.rows.contains { $0.part == nil && $0.kind == .lowPass }, "the low-pass and the vocals' level: \(board.rows.map { "\(String(describing: $0.part)) \($0.kind)" })")
+    let before = mix
+    try! mix.pasteAutomation(board, into: bottom, atBeat: 32, grids: grids)
+    func lp(_ id: UUID) -> AutomationCurve { AutomationCurve(kind: .lowPass, automation: mix.clips.first { $0.id == id }!.automation) }
+    let same = stride(from: 32.0, through: 64, by: 2).allSatisfy { abs(lp(top).value(at: $0) - lp(bottom).value(at: $0)) < 1e-6 }
+    check(same, "the bottom's low-pass matches the top's over the same bars")
+    check(lp(bottom).value(at: 100) == 0.5 && lp(bottom).value(at: 20) == 1, "and is as it was outside them")
+    let vocals = { (id: UUID) in AutomationCurve(kind: .volume, automation: mix.clips.first { $0.id == id }!.parts[.vocals].automation) }
+    check(stride(from: 32.0, through: 64, by: 4).allSatisfy { abs(vocals(top).value(at: $0) - vocals(bottom).value(at: $0)) < 1e-6 },
+          "the vocals' level matches too")
+    check(before.clips[0] == mix.clips[0], "the top is untouched")
+
+    // Cut the automation: the audio stays, the moves go.
+    try! mix.clearAutomation(ClipRange(clip: top, start: 32, end: 64), grids: grids)
+    check(stride(from: 33.0, through: 63, by: 3).allSatisfy { lp(top).value(at: $0) == 1 } && mix.clips.count == 2,
+          "taken away over the stretch, the clip still there")
+
+    let audio = try! before.copied(ClipRange(clip: top, start: 32, end: 64), grids: grids).audioOnly
+    check(audio.clip.automation.isEmpty && audio.clip.parts.isNeutral && audio.length == 32, "audio only: nothing drawn on it")
+    check((try? before.copiedAutomation(ClipRange(clip: bottom, start: 0, end: 16), grids: grids)) != nil
+          && (try? MixDocument().copiedAutomation(ClipRange(clip: top, start: 0, end: 16), grids: grids)) == nil,
+          "a stretch with nothing on it, or no clip: refused")
 }
 
 // MARK: - Summary

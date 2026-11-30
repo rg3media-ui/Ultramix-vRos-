@@ -88,10 +88,29 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
 }
 
 nonisolated extension MixDocument {
-    /// Points per movement, ends included. Sixteen keeps the delayed shapes
-    /// - Underwater's late fade, Filter Reveal's quick rise - round.
+    /// Points per movement, at most, ends included.
     static let crossfadeSteps = 16
     static let crossfadeGuard = 1.0 / 64
+    /// A point every this many beats - few enough to grab and reshape by
+    /// hand - plus one where a shape turns between them.
+    static let crossfadeSpacing = 4.0
+
+    /// Where a movement over `length` beats is written, as fractions of it:
+    /// every `crossfadeSpacing` beats, at least the two ends and the middle,
+    /// and wherever the shape turns sharply between those - the knee of a
+    /// late fade, the top of a quick rise - so the shape survives being
+    /// drawn with few points.
+    static func crossfadeTimes(length: Double, _ value: (Double) -> Double) -> [Double] {
+        let steps = min(crossfadeSteps, max(2, Int((length / crossfadeSpacing).rounded())))
+        var times = (0...steps).map { Double($0) / Double(steps) }
+        for knee in [0.25, 0.4, 0.5, 0.75] where !times.contains(where: { abs($0 - knee) < 1e-9 }) {
+            guard let after = times.firstIndex(where: { $0 > knee }), after > 0 else { continue }
+            let (a, b) = (times[after - 1], times[after])
+            let straight = value(a) + (value(b) - value(a)) * (knee - a) / (b - a)
+            if abs(value(knee) - straight) > 0.02 { times.insert(knee, at: after) }
+        }
+        return times
+    }
 
     /// Every place where one clip hands over to another on a different
     /// lane, in timeline order. A clip that starts and ends inside another
@@ -180,16 +199,27 @@ nonisolated extension MixDocument {
         nodes.append(AutomationNode(beat: start - margin, value: before.value(at: start - margin)))
         nodes.append(AutomationNode(beat: end + margin, value: before.value(at: end + margin)))
         if let value {
-            for step in 0...Self.crossfadeSteps {
-                let t = Double(step) / Double(Self.crossfadeSteps)
+            func stored(_ t: Double) -> Double {
                 let raw = value(t)
-                let stored: Double
                 if kind == .volume {
-                    stored = raw < 0.001 ? Automation.silenceDB : max(Automation.silenceDB, full + 20 * log10(raw))
-                } else {
-                    stored = min(max(raw, kind.range.lowerBound), kind.range.upperBound)
+                    return raw < 0.001 ? Automation.silenceDB : max(Automation.silenceDB, full + 20 * log10(raw))
                 }
-                nodes.append(AutomationNode(beat: start + t * (end - start), value: stored))
+                return min(max(raw, kind.range.lowerBound), kind.range.upperBound)
+            }
+            let times = Self.crossfadeTimes(length: end - start, value)
+            for (n, t) in times.enumerated() {
+                // Few points, so each segment is bent to pass through the
+                // shape's own value half way along it: an equal-power fade
+                // stays level through the middle without a point every beat.
+                var tension = 0.0
+                if n + 1 < times.count {
+                    let (a, b) = (stored(t), stored(times[n + 1]))
+                    let share = (stored((t + times[n + 1]) / 2) - a) / (b - a)
+                    if abs(b - a) > 1e-6, share > 0.02, share < 0.98 {
+                        tension = min(max(log2(log(share) / log(0.5)) / 2, -1), 1)
+                    }
+                }
+                nodes.append(AutomationNode(beat: start + t * (end - start), value: stored(t), tension: tension))
             }
         }
         automation.setNodes(kind, nodes)
