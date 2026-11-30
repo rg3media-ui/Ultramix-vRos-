@@ -7046,6 +7046,46 @@ section("a stretch's automation copied to another lane, matching") {
           "a stretch with nothing on it, or no clip: refused")
 }
 
+section("stem focus: a stem's gain above 0 dB pushes too, and the played plan follows") {
+    let rest = AutomationKind.volume.restValue
+    var parts = ClipParts()
+    parts.vocals.gainDB = 3
+    let focused = parts.focused()
+    func at(_ p: ClipParts, _ s: Stem) -> Double { AutomationCurve(kind: .volume, automation: p[s].automation).value(at: 10) }
+    check(focused.vocals.gainDB == 0 && focused.vocals.automation.volume.isEmpty, "the vocals' +3 dB gain plays as 0: not louder")
+    check(near(at(focused, .drums), rest - 12, 1e-9) && near(at(focused, .bass), rest - 12, 1e-9)
+          && near(at(focused, .other), rest - 12, 1e-9), "the others 12 dB down")
+    var both = parts
+    both.drums.gainDB = 1
+    let two = both.focused()
+    check(two.drums.gainDB == 0 && two.drums.automation.volume.isEmpty && near(at(two, .bass), rest - 12, 1e-9),
+          "vocals and drums up by gain: only bass and other go down")
+    var low = ClipParts()
+    low.vocals.gainDB = -6
+    check(low.focused() == low, "a gain below 0 dB lowers that stem alone")
+    var mixed = ClipParts()
+    mixed.bass.gainDB = 2
+    mixed.vocals.automation.setNodes(.volume, [AutomationNode(beat: 0, value: rest + 3)])
+    let m = mixed.focused()
+    check(near(at(m, .drums), rest - 12, 1e-9) && near(at(m, .vocals), rest, 1e-9) && m.bass.gainDB == 0
+          && near(at(m, .bass), rest, 1e-9), "gain and points together: the bigger push ducks, both pushers at their level")
+
+    // What the engine is handed: the stem buses' curves.
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    _ = mix.addAutomationNode(clip: id, part: .vocals, kind: .volume, beat: 8, value: rest + 3, grids: grids)
+    let on = RenderPlan(document: mix, grids: grids, audio: { _ in nil }, generation: 0, stemFocus: true)
+    check(near(on.partLanes[0][Stem.vocals.rawValue].volume.value(at: 20), rest, 1e-9)
+          && near(on.partLanes[0][Stem.drums.rawValue].volume.value(at: 20), rest - 12, 1e-9),
+          "the plan plays the vocals at their level and the drums 12 down")
+    let off = RenderPlan(document: mix, grids: grids, audio: { _ in nil }, generation: 0, stemFocus: false)
+    check(near(off.partLanes[0][Stem.vocals.rawValue].volume.value(at: 20), rest + 3, 1e-9)
+          && near(off.partLanes[0][Stem.drums.rawValue].volume.value(at: 20), rest, 1e-9), "with Focus off, as drawn")
+}
+
 // MARK: - Summary
 
 print("\(checks) checks, \(failures) failed")

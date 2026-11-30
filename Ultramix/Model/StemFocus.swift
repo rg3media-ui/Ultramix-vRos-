@@ -48,42 +48,50 @@ nonisolated extension ClipParts {
     func focused() -> ClipParts {
         let rest = AutomationKind.volume.restValue
         let curves = Stem.allCases.map { AutomationCurve(kind: .volume, automation: self[$0].automation) }
+        // A stem is pushed up by its points above untouched, by its gain
+        // above 0 dB - the inspector's Gain + on a stem row - or both.
+        func lift(_ stem: Stem) -> Double { self[stem].muted ? 0 : max(0, self[stem].gainDB) }
         let pushers = Stem.allCases.filter { stem in
-            !self[stem].muted && curves[stem.rawValue].points.contains { $0.value > rest + StemFocus.threshold }
+            !self[stem].muted && (lift(stem) > StemFocus.threshold
+                || curves[stem.rawValue].points.contains { $0.value > rest + StemFocus.threshold })
         }
         guard !pushers.isEmpty else { return self }
 
         // Where the curves turn, and enough in between that the ducking -
-        // the largest of the pushes - is followed where they cross.
+        // the largest of the pushes - is followed where they cross. A push
+        // by gain alone is the same everywhere: one point holds it.
         let turns = Array(Set(curves.flatMap { $0.points.map(\.beat) })).sorted()
         var beats: [Double] = []
         for (a, b) in zip(turns, turns.dropFirst()) {
             let steps = max(1, min(64, Int(((b - a) / StemFocus.step).rounded(.up))))
             for k in 0..<steps { beats.append(a + (b - a) * Double(k) / Double(steps)) }
         }
-        if let last = turns.last { beats.append(last) }
+        beats.append(turns.last ?? 0)
 
         func push(_ stem: Stem, _ beat: Double) -> Double {
-            max(0, curves[stem.rawValue].value(at: beat) - rest)
+            self[stem].muted ? 0 : max(0, curves[stem.rawValue].value(at: beat) - rest) + lift(stem)
         }
         var result = self
         for stem in Stem.allCases {
-            var ducked = false
+            // Its gain never above 0 dB: a push makes the others quieter,
+            // not this one louder.
+            result[stem].gainDB = min(self[stem].gainDB, 0)
+            var changed = false
             let nodes = beats.map { beat -> AutomationNode in
                 let own = curves[stem.rawValue].value(at: beat)
                 // Pushed up: untouched, not louder.
                 guard push(stem, beat) <= StemFocus.threshold else {
-                    ducked = true
+                    if own > rest { changed = true }
                     return AutomationNode(beat: beat, value: min(own, rest))
                 }
                 let most = pushers.filter { $0 != stem }.map { push($0, beat) }.max() ?? 0
                 guard most > StemFocus.threshold else { return AutomationNode(beat: beat, value: own) }
-                ducked = true
+                changed = true
                 let value = own <= Automation.silenceDB ? own
                     : max(Automation.silenceDB, own - StemFocus.duckPerDB * most)
                 return AutomationNode(beat: beat, value: value)
             }
-            guard ducked else { continue }
+            guard changed else { continue }
             // The volume as it plays; its gestures are folded into it.
             result[stem].automation.gestures.removeAll { $0.kind == .volume }
             result[stem].automation.setNodes(.volume, nodes)

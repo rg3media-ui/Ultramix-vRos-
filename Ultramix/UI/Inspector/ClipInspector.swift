@@ -190,9 +190,18 @@ struct ClipInspector: View {
         } value: {
             StepperValue(text: Self.gainLabel(gainDB), width: 48)
         }
-        .help(part != nil ? "The stem's level change, −24 to +12 dB, before the clip's gain; 0 dB plays it as it is"
+        .help(part != nil ? (session.stemFocus
+                ? "Stem Focus is on: above 0 dB this stem stays at its own level and the other stems go down, 4 dB for each dB; below 0 dB only this stem goes down"
+                : "The stem's level change, −24 to +12 dB, before the clip's gain; 0 dB plays it as it is")
               : target.map { "Offset from the \(String(format: "%.1f", $0)) LUFS target, −24 to +12 dB in all; 0 dB plays the clip at the target" }
               ?? "The clip's level change, −24 to +12 dB in steps of 1 dB; 0 dB plays it as it is")
+        // Under Stem Focus a stem's gain above 0 dB is a push for the others.
+        if part != nil, session.stemFocus, gainDB > 0 {
+            Label(String(format: "Focus: this stem stays as it is, the others %.0f dB", -StemFocus.duckPerDB * gainDB),
+                  systemImage: "dial.low")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         loudness(clip)
     }
 

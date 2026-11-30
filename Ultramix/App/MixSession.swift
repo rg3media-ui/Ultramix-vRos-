@@ -235,6 +235,15 @@ final class MixSession {
         }
     }
 
+    /// What the thing under the pointer is and what can be done with it,
+    /// for the tip line at the bottom of the window (Tips.swift). View
+    /// state; nil over nothing in particular.
+    var hint: String?
+
+    /// How long "Mix the Selection" makes a transition: 0 is the stretch as
+    /// it was marked, else this many beats from where it starts.
+    var selectionMixBeats: Int = 0
+
     /// Every lane back to the same size, and the stem rows to medium.
     func resetLaneHeights() {
         laneScales = [:]
@@ -794,10 +803,16 @@ final class MixSession {
     /// stretches: an outro marked on one clip and an intro on another, or
     /// one stretch (MixDocument.applyTransition). One undo step.
     func applyTransitionToRanges(_ choice: TransitionChoice? = nil) {
-        let ranges = activeRanges
+        // A duration chosen in the menu: that many beats from where each
+        // stretch starts, held to its clip.
+        let beats = Double(selectionMixBeats)
+        let grids = grids
+        let ranges = activeRanges.compactMap { range -> ClipRange? in
+            guard beats > 0 else { return range }
+            return document.heldRange(ClipRange(clip: range.clip, start: range.start, end: range.start + beats), grids: grids)
+        }
         guard !ranges.isEmpty else { return }
         let use = choice ?? .preset(transitionStyle)
-        let grids = grids
         perform { try $0.applyTransition(use, over: ranges, grids: grids) }
         if case .preset(let style) = use, style.usesStems { separateForStemSwitches() }
     }

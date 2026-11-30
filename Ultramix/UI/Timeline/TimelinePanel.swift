@@ -1374,6 +1374,43 @@ struct TimelinePanel: View {
         snapshot.clips.filter { Double($0.tempoAnchorBeat) > beat }.min { $0.tempoAnchorBeat < $1.tempoAnchorBeat }
     }
 
+    /// What the pointer is over and what can be done there, for the tip line.
+    private func timelineHint(at p: CGPoint, point: NodeReadout?, _ layout: TimelineLayout,
+                              _ snapshot: TimelineSnapshot) -> String? {
+        if point != nil {
+            return "A dot: drag it up or down (its value shows as you drag), ⇧ keeps it on its beat. Right-click to type a value, reset or delete it. Drag across empty space to select several and move them together."
+        }
+        if p.y < TimelineLayout.rulerHeight { return "The ruler: click or drag to move the playhead. [ and ] jump between mixes." }
+        if layout.transitionRect.contains(p) {
+            return markHit(at: p, layout, snapshot) != nil
+                ? "A mix: drag it to move it, drag its ends to make it longer or shorter, right-click to change its style or delete it."
+                : "The mixes strip: drag across two overlapping tracks to draw a mix there."
+        }
+        if layout.tempoRect.contains(p) { return "The tempo lane: drag a tempo point up or down to change the tempo there." }
+        if layout.laneEdge(atY: p.y) != nil { return "Drag to make this lane taller or shorter. Double-click to put it back." }
+        guard let lane = layout.lane(atY: p.y) else { return nil }
+        let part = layout.part(atY: p.y, lane: lane)
+        let clip = clipHit(at: p, lane: lane, layout, snapshot)
+        if let part {
+            guard let clip else { return nil }
+            if !clip.separated { return "The \(part.name) row: click to split this song into stems first (a few seconds)." }
+            let what = tool.kind.map { "\($0 == .lowPass ? "low-pass" : $0 == .highPass ? "high-pass" : $0.rawValue)" } ?? "level"
+            return "The \(part.name) row: click to add a dot on its \(what), drag a dot up or down."
+                + (session.stemFocus && tool == .clips ? " With Focus on, pushing it above 0 dB lowers the other stems instead." : "")
+        }
+        guard let clip else { return "Empty lane: drop a track from the library here. Right-click to paste." }
+        if let kind = tool.kind {
+            return "Drawing \(kind == .lowPass ? "low-pass" : kind == .highPass ? "high-pass" : kind.rawValue): click on the line to add a dot and drag it, drag elsewhere to select dots. Press A or 1 to go back to moving tracks."
+        }
+        let rect = layout.rect(for: clip.geometry, lane: lane)
+        let edge = min(8, rect.width / 4)
+        if p.x - rect.minX < edge || rect.maxX - p.x < edge { return "The track's edge: drag to shorten or lengthen it." }
+        if Self.inTitle(p, rect) {
+            return "\(clip.title): drag here to move the track. Double-click for its beatgrid. Right-click for its options."
+        }
+        return "Drag across the track to select part of it, then mix it from Mix Selection at the top, or right-click to copy, cut or add effects. ⇧-drag to select a part on a second track."
+    }
+
     private func hover(_ phase: HoverPhase, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
         if case .active(let p) = phase { wheel.pointer = p } else { wheel.pointer = nil }
         guard drag == nil else { return }
@@ -1381,6 +1418,7 @@ struct TimelinePanel: View {
             hoveredMark = nil
             hoveredClip = nil
             hoveredPoint = nil
+            if session.hint != nil { session.hint = nil }
             NSCursor.arrow.set()
             return
         }
@@ -1388,6 +1426,8 @@ struct TimelinePanel: View {
         if hoveredClip != overClip { hoveredClip = overClip }
         let overPoint = pointHit(at: p, layout, snapshot)
         if hoveredPoint != overPoint { hoveredPoint = overPoint }
+        let hint = timelineHint(at: p, point: overPoint, layout, snapshot)
+        if session.hint != hint { session.hint = hint }
         if layout.laneEdge(atY: p.y) != nil {
             NSCursor.resizeUpDown.set()
             return

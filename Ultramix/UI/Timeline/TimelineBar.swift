@@ -43,7 +43,7 @@ struct TimelineBar: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Edit clips, or draw volume, pan, low-pass or high-pass automation (Tab)")
+            .tip("Clips: move tracks by their title strip, select parts by dragging in their body. Volume, Pan, LPF, HPF: draw that kind of automation - click to add a dot, drag dots up and down. Keys 1-5 pick one, A flips back and forth.", session)
 
             if tool != .clips {
                 Picker("Draw", selection: $drawStyle) {
@@ -80,7 +80,7 @@ struct TimelineBar: View {
                         Text(compact ? String(stem.name.prefix(1)).uppercased() : stem.name.capitalized).fixedSize()
                     }
                     .toggleStyle(.button)
-                    .help("Show or hide the \(stem.name) row under every clip. Whatever the tool on the left draws - volume, pan, a filter - is drawn on that stem alone in its row. The first one switched on opens the lanes; the last one switched off folds them.")
+                    .tip("Show or hide the \(stem.name) row under every track. In it, click to add a dot on the \(stem.name) level and drag it up or down. With LPF, HPF or Pan picked on the left, you draw that on the \(stem.name) alone.", session)
                     .accessibilityLabel("\(stem.name.capitalized) rows")
                 }
                 Toggle(isOn: Binding(get: { session.stemFocus }, set: { session.stemFocus = $0 })) {
@@ -88,7 +88,7 @@ struct TimelineBar: View {
                 }
                 .toggleStyle(.button)
                 .padding(.leading, 4)
-                .help("Stem Focus: push a stem's level up and the stems that are not pushed up go down with it - 4 dB for every dB - as in Virtual DJ's EZ Remix. Push the vocals up and the drums, bass and other drop; push vocals and drums up and only bass and other drop. Pushing a stem down only lowers that stem. Your points stay as you drew them.")
+                .tip("Stem Focus (like Virtual DJ EZ Remix): push a stem above 0 dB and it stays at its own level while the others go down - 4 dB for every dB. Push vocals and drums up and only bass and other drop. Pushing a stem down only lowers that stem.", session)
                 .accessibilityLabel("Stem Focus")
             }
 
@@ -106,44 +106,15 @@ struct TimelineBar: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            .help("What a dragged clip snaps to: Off does not move clips, Free any beat, Half every half bar, Full bar lines. ⌥← ⌥→ still move a beat.")
+            .tip("What a dragged track and a selection snap to: Full bar lines, Half every half bar, Free any beat, Off does not move tracks. G or hold ⌘ while dragging to snap to single beats.", session)
 
             Toggle(isOn: Binding(get: { session.autoMix }, set: { session.autoMix = $0 })) {
                 Text(compact ? "Auto" : "Auto Mix").fixedSize()
             }
             .toggleStyle(.button)
-            .help("Auto Mix: a track dropped or dragged over the end of another gets its transition at once - from where it was put to where the other ends - in the style chosen under Transition, and the transition follows the track when it is moved. Off: nothing is written until you apply one.")
+            .tip("Auto Mix on: drop a track over the end of another and the mix is written there at once, and follows the track when you move it. The menu beside it picks the style and length.", session)
             .accessibilityLabel("Auto Mix")
-            // What Auto Mix writes: how long, and which style - the stem
-            // styles among them, for a stem mix on every drop.
-            Menu {
-                Section("Length") {
-                    ForEach(AutoMix.lengths, id: \.self) { beats in
-                        Toggle(AutoMix.lengthTitle(beats), isOn: Binding(
-                            get: { session.autoMixBeats == beats }, set: { if $0 { session.autoMixBeats = beats } }))
-                    }
-                }
-                Section("Style") {
-                    ForEach(TransitionStyle.allCases) { style in
-                        Toggle(style.title, isOn: Binding(
-                            get: { session.transitionStyle == style }, set: { if $0 { session.transitionStyle = style } }))
-                    }
-                }
-            } label: {
-                Text(compact ? "" : "\(session.transitionStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Auto Mix length - the whole overlap, or its last 8, 16, 32 or 64 beats - and the style it writes. Bass Swap, Vocal Handoff and Stem Blend mix with the stems. With stretches marked, the style chosen here is what Apply writes there.")
-            // With stretches marked - the outro on one clip, the intro on
-            // another (⇧-drag) - choose the style above, then confirm here.
-            if !session.rangeSelections.isEmpty {
-                Button("Apply to \(session.rangeSelections.count > 1 ? "Stretches" : "Stretch")") {
-                    session.applyTransitionToRanges()
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Write \(session.transitionStyle.title) over the marked stretches: the clip that starts first fades out over its stretch, the other comes in over its own. ⇧⌘X does the same.")
-            }
+            autoMixMenu(compact: compact)
 
             Spacer(minLength: 8)
 
@@ -155,7 +126,7 @@ struct TimelineBar: View {
                 }
             }
             .toggleStyle(.button)
-            .help("Follow Playhead: keep the playhead in view while the mix plays")
+            .tip("Follow Playhead: keep the playhead in view while the mix plays.", session)
             .accessibilityLabel("Follow Playhead")
 
             HStack(spacing: 4) {
@@ -174,8 +145,65 @@ struct TimelineBar: View {
                 .accessibilityLabel("Zoom in")
             }
             .buttonStyle(.borderless)
-            .help("Zoom (+ / − on the timeline, the mouse wheel, or pinch)")
+            .tip("Zoom: + and −, the mouse wheel, or pinch. Z zooms to the selection, X out to the whole mix.", session)
         }
+    }
+
+    /// The Auto Mix dropdown. With part of a track selected it leads with
+    /// mixing that part: pick a style and it is written there at once, at
+    /// the duration chosen below it - pick another to replace it. Under that,
+    /// what a dropped track gets.
+    @ViewBuilder
+    private func autoMixMenu(compact: Bool) -> some View {
+        let selected = session.activeRanges
+        let beats = selected.last.map { Int($0.length) } ?? 0
+        Menu {
+            if !selected.isEmpty {
+                Section(selected.count > 1 ? "Mix the Selected Parts - click a style to apply"
+                                           : "Mix the Selected Part (\(beats) beats) - click a style to apply") {
+                    ForEach(TransitionStyle.allCases) { style in
+                        Button(style.title) {
+                            session.transitionStyle = style
+                            session.applyTransitionToRanges()
+                        }
+                    }
+                }
+                Section("Duration") {
+                    ForEach([0] + AutoMix.lengths.filter { $0 > 0 }, id: \.self) { length in
+                        Toggle(length == 0 ? "As Selected" : "\(length) Beats from the Selection's Start", isOn: Binding(
+                            get: { session.selectionMixBeats == length },
+                            set: { if $0 { session.selectionMixBeats = length } }))
+                    }
+                }
+                Divider()
+            }
+            Section("When a Track Is Dropped - Length") {
+                ForEach(AutoMix.lengths, id: \.self) { beats in
+                    Toggle(AutoMix.lengthTitle(beats), isOn: Binding(
+                        get: { session.autoMixBeats == beats }, set: { if $0 { session.autoMixBeats = beats } }))
+                }
+            }
+            Section("When a Track Is Dropped - Style") {
+                ForEach(TransitionStyle.allCases) { style in
+                    Toggle(style.title, isOn: Binding(
+                        get: { session.transitionStyle == style }, set: { if $0 { session.transitionStyle = style } }))
+                }
+            }
+        } label: {
+            if !selected.isEmpty {
+                // Lit up while a part is selected: this is where it is mixed.
+                Label(compact ? "Mix" : "Mix Selection", systemImage: "wand.and.stars")
+                    .foregroundStyle(Color.accentColor)
+                    .fontWeight(.semibold)
+            } else {
+                Text(compact ? "" : "\(session.transitionStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .tip(selected.isEmpty
+             ? "The mix Auto Mix writes when you drop a track - its style and length. Select part of a track first (drag across it) and this menu mixes that part instead."
+             : "Pick a style here and it is written on the part you selected - over two tracks if the part covers both. The selection stays, so you can try another style straight away.", session)
     }
 
     static func periodTitle(_ beats: Double) -> String {
@@ -195,11 +223,32 @@ struct TimelineBar: View {
 struct StatusLine: View {
     let session: MixSession
     let library: Library
+    @AppStorage(Tips.storageKey) private var showTips = true
+
+    /// What to tell the user now: the tip for what is under the pointer, or
+    /// - with part of a track selected - what to do with it.
+    private var tip: String? {
+        guard showTips else { return nil }
+        if let hint = session.hint { return hint }
+        let ranges = session.activeRanges
+        guard let last = ranges.last else { return nil }
+        let beats = Int(last.length)
+        return ranges.count > 1
+            ? "\(ranges.count) parts selected - open Mix Selection at the top and click a style to mix them: the earlier track goes out over its part, the other comes in over its own."
+            : "\(beats) beats selected - open Mix Selection at the top and click a style to mix this part. ⇧-drag on another track to select its part too. Right-click to copy or cut the audio or the automation."
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(summary)
-                .monospacedDigit()
+            if let tip {
+                Label(tip, systemImage: "lightbulb")
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else {
+                Text(summary)
+                    .monospacedDigit()
+            }
             Spacer(minLength: 8)
             Text(selection)
                 .lineLimit(1)

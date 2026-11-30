@@ -21,6 +21,7 @@ struct SettingsView: View {
     /// value and works with no working directory open.
     let library: Library?
 
+    @AppStorage(Tips.storageKey) private var showTips = true
     @AppStorage("appearance") private var appearance: AppAppearance = .dark
     @AppStorage("accentColor") private var accentHex = AppAccent.system
     @AppStorage(WindowSurface.opaqueKey) private var opaqueWindow = false
@@ -103,6 +104,13 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("Help") {
+                Toggle("Show tips along the bottom of the window", isOn: $showTips)
+                Text("What the button or the part of the timeline under the pointer does, and how to use it - as Ableton's Info View. The tooltips that come up after a moment stay either way.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section("Appearance") {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { option in
