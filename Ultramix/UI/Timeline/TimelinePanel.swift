@@ -107,6 +107,11 @@ struct TimelinePanel: View {
         /// Automation states carry the row they are in: the clip's own
         /// (`part` nil) or a stem's, in an expanded lane.
         case node(clip: UUID, lane: Int, part: Stem?, kind: AutomationKind, node: AutomationNode)
+        /// Dragging the selected points together, by one of them: `origin`
+        /// is the selection as it was grabbed, `current` as the last step
+        /// left it, `grab` which point of which clip the hand is on.
+        case nodes(origin: AutomationSelection, current: AutomationSelection, grab: (clip: UUID, index: Int),
+                   start: CGPoint, lane: Int, started: Bool)
         /// Dragging out a gesture on `clip`, from timeline beat `start`.
         case draw(clip: UUID, lane: Int, part: Stem?, kind: AutomationKind, start: Double, startValue: Double)
         /// Pressed in empty space: a click places a node at `beat` on `clip`
@@ -613,6 +618,15 @@ struct TimelinePanel: View {
                 session.perform { $0.resetAutomationNode(hit, kind: kind, clip: clip.id, part: part) }
                 return .nothing
             }
+            // One of several selected points: the drag takes them all.
+            if let selection = automationSelection, selection.kind == kind, selection.part == part,
+               selection.nodes.values.reduce(0, { $0 + $1.count }) > 1,
+               let index = selection.nodes[clip.id]?.firstIndex(of: hit) {
+                return .nodes(origin: selection, current: selection, grab: (clip.id, index), start: p, lane: lane,
+                              started: false)
+            }
+            // A point taken on its own lets go of the others.
+            automationSelection = nil
             session.beginGesture()
             return .node(clip: clip.id, lane: lane, part: part, kind: kind, node: hit)
         }
@@ -639,11 +653,18 @@ struct TimelinePanel: View {
         }
         // ⇧ selects: a drag from here is a rectangle.
         if modifiers.contains(.shift) { return .marquee(kind: kind, lane: lane, part: part, origin: p) }
-        // On a clip, the press itself places the point and has hold of it:
-        // press, drag to the level wanted with its number beside it, let
-        // go - one movement, one undo step. A press and release without
-        // moving is the click that always placed a point.
+        // On a clip's curve, the press itself places the point and has hold
+        // of it: press, drag to the level wanted with its number beside it,
+        // let go - one movement, one undo step. Away from the curve, in the
+        // open part of the row, a drag draws a rectangle that selects points
+        // - several can then be moved together by any one of them - and a
+        // click without moving still places a point.
         if let clip {
+            let curve = part.map { snapshot.partCurves[lane][$0.rawValue].curve(kind) } ?? snapshot.curves[lane].curve(kind)
+            let lineY = layout.y(value: curve.value(at: beat), kind: kind, lane: lane, part: part)
+            guard abs(lineY - p.y) <= 7 else {
+                return .pendingNode(clip: clip.id, lane: lane, part: part, kind: kind, beat: snap(beat), value: value)
+            }
             let grids = session.grids
             session.beginGesture()
             var placed: AutomationNode?
@@ -741,6 +762,24 @@ struct TimelinePanel: View {
                                                      value: level, grids: grids)
             }
             if let stored { self.drag = .node(clip: clip, lane: lane, part: part, kind: kind, node: stored) }
+        case .nodes(let origin, let current, let grab, let start, let lane, let started):
+            if !started {
+                guard moved > 2 else { return }
+                session.beginGesture()
+            }
+            // How far the hand has gone since it took hold, in the lane's
+            // own units; ⇧ keeps the points on their beats.
+            let kind = origin.kind, part = origin.part
+            let byValue = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
+                - layout.value(atY: start.y, kind: kind, lane: lane, part: part)
+            let byBeats = NSEvent.modifierFlags.contains(.shift) ? 0 : snap(layout.beat(p.x) - layout.beat(start.x))
+            var next = current
+            session.perform(undoable: false, quiet: true) { document in
+                next = document.moveAutomationNodes(from: current, origin: origin, beats: byBeats, value: byValue,
+                                                    grids: grids)
+            }
+            automationSelection = next
+            self.drag = .nodes(origin: origin, current: next, grab: grab, start: start, lane: lane, started: true)
         case .draw(let clip, let lane, let part, let kind, let start, let startValue):
             guard let shape = drawStyle.shape else { return }
             let end = snap(layout.beat(p.x))
@@ -856,8 +895,16 @@ struct TimelinePanel: View {
     /// The point a drag has hold of, for the number drawn beside it. A point
     /// just placed by a click is held for as long as the button is down.
     private var dragReadout: NodeReadout? {
-        guard case .node(let clip, _, let part, let kind, let node)? = drag else { return nil }
-        return NodeReadout(clip: clip, part: part, kind: kind, node: node)
+        switch drag {
+        case .node(let clip, _, let part, let kind, let node)?:
+            return NodeReadout(clip: clip, part: part, kind: kind, node: node)
+        case .nodes(_, let current, let grab, _, _, _)?:
+            // Of several moved together, the one the hand is on.
+            guard let nodes = current.nodes[grab.clip], nodes.indices.contains(grab.index) else { return nil }
+            return NodeReadout(clip: grab.clip, part: current.part, kind: current.kind, node: nodes[grab.index])
+        default:
+            return nil
+        }
     }
 
     /// How tall the strip at a clip's top is that takes hold of the whole

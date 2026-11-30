@@ -6692,6 +6692,41 @@ section("auto mix: a transition written where a record lands, and following it w
           "a locked record keeps its automation; the other still comes in")
 }
 
+section("automation: several selected points moved together") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    for (beat, value) in [(8.0, -10.0), (16.0, -6.0), (24.0, 2.0), (32.0, -20.0)] {
+        _ = mix.addAutomationNode(clip: id, part: .vocals, kind: .volume, beat: beat, value: value, grids: grids)
+    }
+    func stored() -> [AutomationNode] { mix.clips[0].parts[.vocals].automation.volume }
+    let picked = Array(stored()[1...2])
+    let origin = AutomationSelection(kind: .volume, part: .vocals, nodes: [id: picked])
+
+    var current = mix.moveAutomationNodes(from: origin, origin: origin, beats: 0, value: 3, grids: grids)
+    check(stored().map(\.value) == [-10, -3, 5, -20] && stored().map(\.beat) == [8, 16, 24, 32],
+          "the two picked points up by 3 dB, the others where they were: \(stored().map(\.value))")
+    check(current.nodes[id]?.map(\.value) == [-3, 5], "the selection follows them")
+
+    // Past the top of the lane and back: measured from where the drag began.
+    current = mix.moveAutomationNodes(from: current, origin: origin, beats: 0, value: 15, grids: grids)
+    check(stored().map(\.value) == [-10, 9, 12, -20], "held to the lane's range: \(stored().map(\.value))")
+    current = mix.moveAutomationNodes(from: current, origin: origin, beats: 0, value: -2, grids: grids)
+    check(stored().map(\.value) == [-10, -8, 0, -20], "back down, their distance from each other restored")
+
+    current = mix.moveAutomationNodes(from: current, origin: origin, beats: 2, value: 0, grids: grids)
+    check(stored().map(\.beat) == [8, 18, 26, 32] && stored().map(\.value) == [-10, -6, 2, -20] && stored().count == 4,
+          "sideways as well, none doubled and none lost")
+    check(mix.clips[0].automation.isEmpty && mix.clips[0].parts[.drums].automation.isEmpty, "only that stem's row")
+
+    mix.setLocked(id, true)
+    let before = mix
+    let kept = mix.moveAutomationNodes(from: current, origin: origin, beats: 0, value: 5, grids: grids)
+    check(mix == before && kept == current, "a locked clip's points stay")
+}
+
 // MARK: - Summary
 
 print("\(checks) checks, \(failures) failed")

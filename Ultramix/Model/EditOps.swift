@@ -627,6 +627,44 @@ nonisolated extension MixDocument {
         return target
     }
 
+    /// Moves every selected point together: by `beats` along the timeline
+    /// and by `value` in the kind's own units - dB for volume - each held to
+    /// its clip's visible span and to the kind's range, keeping its bend.
+    ///
+    /// A drag calls this on every step with the distance from where it
+    /// began, not from the last step: `origin` is the selection as it was
+    /// grabbed, `current` as the last step left it, which is what is taken
+    /// out of the clips before the moved points go in. Measured from the
+    /// start, points that hit the top of the lane on the way up come back
+    /// down to where they were; measured step by step they would stay
+    /// flattened against it.
+    ///
+    /// Returns the selection as it now stands - the next step's `current` -
+    /// with each clip's points in `origin`'s order. Locked clips are left
+    /// alone, and keep their part of the selection as it was.
+    @discardableResult
+    mutating func moveAutomationNodes(from current: AutomationSelection, origin: AutomationSelection,
+                                      beats: Double, value: Double, grids: GridLookup) -> AutomationSelection {
+        let kind = origin.kind
+        var result = current
+        for (id, grabbed) in origin.nodes {
+            guard editable(id) != nil, let (i, span) = localSpan(id, grids) else { continue }
+            let moved = grabbed.map { node in
+                AutomationNode(beat: Self.clamp(node.beat + beats, span),
+                               value: Self.clamp(node.value + value, kind.range), tension: node.tension)
+            }
+            var stored = automation(i, origin.part).nodes(kind)
+            // One stored point for each selected one: two that are alike
+            // are told apart by nothing, and either will do.
+            for node in current.nodes[id] ?? [] {
+                if let n = stored.firstIndex(of: node) { stored.remove(at: n) }
+            }
+            editAutomation(i, origin.part) { $0.setNodes(kind, stored + moved) }
+            result.nodes[id] = moved
+        }
+        return result
+    }
+
     mutating func removeAutomationNode(clip id: UUID, part: Stem? = nil, kind: AutomationKind, node: AutomationNode) {
         guard let i = editable(id) else { return }
         editAutomation(i, part) { $0.setNodes(kind, $0.nodes(kind).filter { $0 != node }) }
