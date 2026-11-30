@@ -123,6 +123,8 @@ final class MixSession {
             }
             // A stem row belongs to the clip it was picked on.
             if selection != oldValue { selectedPart = nil }
+            // So does a marked stretch: another clip picked lets go of it.
+            if let range = rangeSelection, selection != [range.clip] { rangeSelection = nil }
         }
     }
     /// The stem row the selected clip was picked on, in an expanded lane:
@@ -578,7 +580,152 @@ final class MixSession {
         }
     }
 
+    // MARK: - A stretch of a clip
+
+    //
+    // See RangeEdit.swift. A drag in a clip's body marks a stretch of it;
+    // while one is marked, Copy, Cut, Delete, Duplicate and Split mean the
+    // stretch and not the whole clip.
+
+    /// The stretch marked on the timeline, in timeline beats. Picking
+    /// another clip lets go of it (`selection`).
+    var rangeSelection: ClipRange?
+    /// What was copied last, for Paste. Kept for the session; not the
+    /// system's pasteboard, which a clip means nothing to.
+    private(set) var clipboard: ClipClipboard?
+    /// The snap to go back to when snapping to beats is switched off again.
+    @ObservationIgnored private var snapBeforeFree: MoveMode = .full
+
+    /// The marked stretch as it can be used: on whole beats, inside its
+    /// clip. Nil when nothing is marked or its clip is gone.
+    var activeRange: ClipRange? {
+        let grids = grids
+        return rangeSelection.flatMap { document.heldRange($0, grids: grids) }
+    }
+
+    /// What Copy and Cut take: the marked stretch, or - with none - the one
+    /// selected clip as a whole.
+    private var copyTarget: ClipRange? {
+        if let range = activeRange { return range }
+        guard selection.count == 1, let id = selection.first,
+              let clip = document.clips.first(where: { $0.id == id }),
+              let shape = document.geometry(clip, grids) else { return nil }
+        return ClipRange(clip: id, start: shape.start, end: shape.end)
+    }
+
+    var canCopy: Bool { copyTarget != nil }
+    var canPaste: Bool { clipboard != nil }
+
+    /// How many beats the grid a stretch and a paste snap to is: the Move
+    /// mode's step, a bar while that is off.
+    var snapStep: Int { moveMode.step ?? Clip.beatsPerBar }
+
+    /// G, and the Snap button: between snapping to bars (or half bars,
+    /// whichever was set) and to single beats - the finest a clip can stand
+    /// on, since its bar one is always on a beat of the mix.
+    func toggleSnap() {
+        if moveMode == .free {
+            moveMode = snapBeforeFree
+        } else {
+            if moveMode != .off { snapBeforeFree = moveMode }
+            moveMode = .free
+        }
+    }
+
+    @discardableResult
+    func copyRange() -> Bool {
+        guard let range = copyTarget else { return false }
+        do {
+            clipboard = try document.copied(range, grids: grids)
+            return true
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    func cutRange() {
+        guard let range = copyTarget, copyRange() else { return }
+        let grids = grids
+        perform { try $0.deleteRange(range, grids: grids) }
+        rangeSelection = nil
+    }
+
+    func deleteRange() {
+        guard let range = activeRange else { return }
+        let grids = grids
+        perform { try $0.deleteRange(range, grids: grids) }
+        rangeSelection = nil
+    }
+
+    /// Pastes what was copied with its start at the playhead, on the grid's
+    /// nearest line, on the lane of the selected clip - or the lane it was
+    /// copied from - if there is room. The playhead moves to the end of what
+    /// was pasted while the mix is stopped, so pasting again carries on from
+    /// there.
+    func pasteClipboard() {
+        guard let board = clipboard else { return }
+        let step = Double(snapStep)
+        let beat = max(0, (playheadBeat() / step).rounded() * step)
+        let lane = selection.first.flatMap { id in document.clips.first { $0.id == id }?.lane }
+        let grids = grids
+        var added: UUID?
+        perform { added = try $0.paste(board, atBeat: beat, lane: lane, grids: grids) }
+        guard let added, document.clips.contains(where: { $0.id == added }) else { return }
+        rangeSelection = nil
+        selection = [added]
+        tool = .clips
+        if !isPlaying { seek(toBeat: beat + board.length) }
+    }
+
+    /// Repeats the marked stretch right after itself and marks the copy, so
+    /// doing it again adds another.
+    func duplicateRange() {
+        guard let range = activeRange else { return }
+        let grids = grids
+        var added: UUID?
+        perform { added = try $0.duplicateRange(range, grids: grids) }
+        guard let added, document.clips.contains(where: { $0.id == added }) else { return }
+        selection = [added]
+        rangeSelection = ClipRange(clip: added, start: range.end, end: range.end + range.length)
+    }
+
+    /// Splits the clip at both ends of the marked stretch and selects the
+    /// piece between them.
+    func splitAtRange() {
+        guard let range = activeRange else { return }
+        let grids = grids
+        var piece: UUID?
+        perform { piece = try $0.isolate(range, grids: grids) }
+        guard let piece, document.clips.contains(where: { $0.id == piece }) else { return }
+        selection = [piece]
+        rangeSelection = nil
+    }
+
+    func cropToRange() {
+        guard let range = activeRange else { return }
+        let grids = grids
+        perform { try $0.cropToRange(range, grids: grids) }
+        rangeSelection = nil
+    }
+
+    /// A filter sweep over the intro or outro of the selected clips
+    /// (RangeEdit.swift), and the tool switched to that filter so its lane
+    /// shows what was written.
+    func applyFilterSweep(_ sweep: FilterSweep, side: ClipSide, beats: Int) {
+        let ids = selection
+        guard !ids.isEmpty else { return }
+        let grids = grids
+        perform { document in
+            for id in ids {
+                try document.applyFilterSweep(id, sweep: sweep, side: side, beats: beats, grids: grids)
+            }
+        }
+        tool = sweep == .highPass ? .highPass : .lowPass
+    }
+
     func deleteSelection() {
+        if activeRange != nil { return deleteRange() }
         let ids = selection
         guard !ids.isEmpty else { return }
         let grids = grids
@@ -587,6 +734,7 @@ final class MixSession {
     }
 
     func splitSelection(atBeat beat: Double) {
+        if activeRange != nil { return splitAtRange() }
         let ids = selection
         perform { document in
             for id in ids {
@@ -598,6 +746,7 @@ final class MixSession {
     }
 
     func duplicateSelection() {
+        if activeRange != nil { return duplicateRange() }
         let ids = selection
         var copies: Set<UUID> = []
         perform { document in

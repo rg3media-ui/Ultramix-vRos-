@@ -133,6 +133,8 @@ struct MixCommands: Commands {
     /// They work on the mix, and doing that behind the live tab, on a mix
     /// nobody can see, would be a surprise.
     private var mixMode: Bool { model.session != nil && model.tab == .mix }
+    /// A text field has the keyboard: Cut, Copy and Paste are its own.
+    private static var typing: Bool { NSApp.keyWindow?.firstResponder is NSText }
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
@@ -211,7 +213,34 @@ struct MixCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!(session?.canRedo ?? false))
         }
+        // Cut, Copy and Paste mean the stretch marked on a clip - or the
+        // selected clip - unless a text field has the focus, which gets them
+        // as it always did. Replaced rather than added to: two menu items
+        // cannot share ⌘C.
+        CommandGroup(replacing: .pasteboard) {
+            Button("Cut") {
+                if Self.typing { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) } else { session?.cutRange() }
+            }
+            .keyboardShortcut("x")
+            Button("Copy") {
+                if Self.typing { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) } else { session?.copyRange() }
+            }
+            .keyboardShortcut("c")
+            Button("Paste") {
+                if Self.typing { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) } else { session?.pasteClipboard() }
+            }
+            .keyboardShortcut("v")
+            Button("Select All") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+                .keyboardShortcut("a")
+        }
         CommandMenu("Clip") {
+            Button("Snap to Beats") { session?.toggleSnap() }
+                .keyboardShortcut("4")
+                .disabled(session == nil)
+            Button("Crop to Selection") { session?.cropToRange() }
+                .keyboardShortcut("j")
+                .disabled(session?.activeRange == nil)
+            Divider()
             Group {
                 Button("Split at Playhead") {
                     if let session { session.splitSelection(atBeat: session.playheadBeat()) }

@@ -262,7 +262,10 @@ section("move mode: what a drag snaps to") {
     check(MixDocument.minimumAnchor(clip, testGrid, step: 2) == 2, "half reaches the start exactly")
     check(MixDocument.minimumAnchor(clip, testGrid) == 4, "full stops on the first bar line")
     try! doc.moveClips([a], dragging: a, anchorBeat: -5, lane: 0, step: 1, grids: grids)
-    check(doc.clips[0].anchorBeat == 2, "free: a drag past the start stops at it: \(doc.clips[0].anchorBeat)")
+    // A drag by hand goes on to beat 0: bar one on the start of the mix,
+    // the two beats before it trimmed off (see `lowestAnchor`).
+    check(doc.clips[0].anchorBeat == 0 && near(doc.clips[0].trimStart, 2, 1e-9),
+          "free: a drag past the start puts bar one on beat 0: \(doc.clips[0].anchorBeat)")
 }
 
 section("tempo strip: point labels do not overlap") {
@@ -6450,6 +6453,138 @@ section("warp: loops and Smart Mix go by the bent grid") {
     let s = TrackStructure.analyse(hops: hops, grid: grid)
     check(s?.introBeats == 32 && s?.outroStartBeat == 192 && s?.outroEndBeat == 256,
           "intro and outro in the bent grid's beats: \(String(describing: s))")
+}
+
+// MARK: - A stretch of a clip, the start of the mix, filter sweeps
+
+section("range: a stretch copied, cut out, pasted, repeated and cropped to") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats, no pre-roll
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    _ = mix.addAutomationNode(clip: id, kind: .volume, beat: 40, value: -10, grids: grids)
+
+    check(mix.heldRange(ClipRange(clip: id, start: 47.6, end: 31.8), grids: grids) == ClipRange(clip: id, start: 32, end: 48),
+          "either way round, on whole beats")
+    check(mix.heldRange(ClipRange(clip: id, start: 230, end: 400), grids: grids)?.end == 240
+          && mix.heldRange(ClipRange(clip: id, start: 32, end: 32.4), grids: grids) == nil
+          && mix.heldRange(ClipRange(clip: UUID(), start: 0, end: 8), grids: grids) == nil,
+          "held to the clip; under a beat, or on no clip, is nothing")
+
+    let range = ClipRange(clip: id, start: 32, end: 48)
+    let untouched = mix
+    let board = try! mix.copied(range, grids: grids)
+    check(mix == untouched, "copying changes nothing")
+    check(board.start == 32 && board.end == 48 && board.clip.trimStart == 32 && board.clip.trimEnd == 192
+          && board.clip.automation.volume.count == 1, "the copy is the clip trimmed to the stretch, automation and all")
+
+    let pasted = try! mix.paste(board, atBeat: 64, grids: grids)
+    let copy = mix.clips.first { $0.id == pasted }!
+    let shape = ClipGeometry(clip: copy, grid: grid)
+    check(shape.start == 64 && shape.end == 80 && copy.lane == 1, "pasted at beat 64, on the next lane since the first is taken")
+    check(copy.anchorBeat == 32 && copy.tempoAnchorBeat - board.clip.tempoAnchorBeat == 32, "its bar lines and tempo point moved with it")
+    check((try? mix.paste(board, atBeat: -8, grids: grids)) == nil, "not before the start of the mix")
+
+    var cut = untouched
+    try! cut.deleteRange(range, grids: grids)
+    let left = cut.clips.map { ClipGeometry(clip: $0, grid: grid) }.sorted { $0.start < $1.start }
+    check(left.count == 2 && left[0].start == 0 && left[0].end == 32 && left[1].start == 48 && left[1].end == 240,
+          "deleting leaves the gap and both sides where they were")
+    check(cut.clips.allSatisfy { $0.anchorBeat == 0 }, "both still on the same bar lines")
+
+    var whole = untouched
+    try! whole.deleteRange(ClipRange(clip: id, start: 0, end: 240), grids: grids)
+    check(whole.clips.isEmpty, "a stretch over the whole clip is the clip")
+    var head = untouched
+    try! head.deleteRange(ClipRange(clip: id, start: 0, end: 16), grids: grids)
+    check(head.clips.count == 1 && ClipGeometry(clip: head.clips[0], grid: grid).start == 16, "from the clip's own edge: one split")
+
+    var split = untouched
+    let piece = try! split.isolate(range, grids: grids)
+    check(split.clips.count == 3 && ClipGeometry(clip: split.clips.first { $0.id == piece }!, grid: grid).length == 16,
+          "split at both ends, the piece between returned")
+
+    var twice = untouched
+    let short = ClipRange(clip: id, start: 224, end: 240)
+    let again = try! twice.duplicateRange(short, grids: grids)
+    let repeated = ClipGeometry(clip: twice.clips.first { $0.id == again }!, grid: grid)
+    check(repeated.start == 240 && repeated.end == 256 && twice.clips.first { $0.id == again }!.lane == 0,
+          "repeated right after itself, on its own lane when that is free")
+    let inside = try! twice.duplicateRange(range, grids: grids)
+    check(twice.clips.first { $0.id == inside }!.lane == 1, "and on another lane when the clip goes on there")
+
+    var cropped = untouched
+    try! cropped.cropToRange(range, grids: grids)
+    let kept = ClipGeometry(clip: cropped.clips[0], grid: grid)
+    check(cropped.clips.count == 1 && kept.start == 32 && kept.end == 48 && cropped.clips[0].automation.volume.count == 1,
+          "cropped to the stretch, nothing lost")
+
+    var looped = untouched
+    looped.setLooping(id, true)
+    check((try? looped.deleteRange(range, grids: grids)) == nil && (try? looped.copied(range, grids: grids)) == nil,
+          "a looping clip is not cut into")
+}
+
+section("move: bar one can stand on the start of the mix, the head trimmed to fit") {
+    let track = UUID()
+    // Half a second before the first downbeat: a beat of pre-roll at 120.
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0.5, durationSeconds: 60)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    check(mix.clips[0].anchorBeat == 4 && mix.clips[0].trimStart == 0, "added whole, bar one on the first bar line it fits")
+    check(MixDocument.minimumAnchor(mix.clips[0], grid) == 4 && MixDocument.lowestAnchor(mix.clips[0], grid) == 0,
+          "as placed it needs bar 2; dragged, it may go to beat 0")
+
+    try! mix.moveClips([id], dragging: id, anchorBeat: -3, lane: 0, grids: grids)
+    let shape = ClipGeometry(clip: mix.clips[0], grid: grid)
+    check(mix.clips[0].anchorBeat == 0 && near(mix.clips[0].trimStart, 1, 1e-9) && near(shape.start, 0, 1e-9),
+          "dragged all the way back: bar one on beat 0, the beat before it trimmed")
+    check(mix.clips[0].tempoAnchorBeat == 0, "its tempo point with it")
+    check((try? mix.nudgeClips([id], byBeats: -1, grids: grids)) == nil, "and no further")
+
+    try! mix.moveClips([id], dragging: id, anchorBeat: 8, lane: 0, grids: grids)
+    try! mix.trimClip(id, edge: .start, to: 0, grids: grids)
+    check(mix.clips[0].anchorBeat == 8 && mix.clips[0].trimStart == 0, "moved right again, the head can be dragged back out")
+
+    var free = MixDocument()
+    let other = try! free.addClip(trackID: track, grid: grid, lane: 0, startBeat: 16, grids: grids)
+    try! free.moveClips([other], dragging: other, anchorBeat: 2.2, lane: 0, step: 1, grids: grids)
+    check(free.clips[0].anchorBeat == 2 && free.clips[0].trimStart == 0, "with room for the head, nothing is trimmed")
+
+    var loop = MixDocument()
+    let looping = try! loop.addClip(trackID: track, grid: grid, lane: 0, startBeat: 16, grids: grids)
+    loop.setLooping(looping, true)
+    try! loop.moveClips([looping], dragging: looping, anchorBeat: -3, lane: 0, grids: grids)
+    check(loop.clips[0].anchorBeat == 4 && loop.clips[0].trimStart == 0, "a loop keeps its head, and the old limit")
+}
+
+section("filter sweeps: opening over an intro, closing over an outro") {
+    let track = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let id = try! mix.addClip(trackID: track, grid: grid, lane: 0, startBeat: 0, grids: grids)
+
+    try! mix.applyFilterSweep(id, sweep: .highPass, side: .intro, beats: 16, grids: grids)
+    let highPass = AutomationCurve(kind: .highPass, automation: mix.clips[0].automation)
+    check(highPass.value(at: 0) == 0.6 && near(highPass.value(at: 8), 0.3, 1e-9) && highPass.value(at: 16) == 0
+          && highPass.value(at: 100) == 0, "thin at the start, full after 16 beats, and out from there")
+    try! mix.applyFilterSweep(id, sweep: .highPass, side: .intro, beats: 32, grids: grids)
+    check(near(AutomationCurve(kind: .highPass, automation: mix.clips[0].automation).value(at: 16), 0.3, 1e-9)
+          && mix.clips[0].automation.highPass.count == 3, "another length replaces the first")
+
+    try! mix.applyFilterSweep(id, sweep: .lowPass, side: .outro, beats: 32, grids: grids)
+    let lowPass = AutomationCurve(kind: .lowPass, automation: mix.clips[0].automation)
+    check(lowPass.value(at: 100) == 1 && lowPass.value(at: 208) == 1 && near(lowPass.value(at: 224), 0.625, 1e-9)
+          && lowPass.value(at: 240) == 0.25, "open until 32 beats before the end, then closing")
+    check(mix.clips[0].automation.highPass.count == 3 && mix.clips[0].automation.volume.isEmpty, "only its own kind is written")
+
+    mix.setLocked(id, true)
+    let before = mix
+    check((try? mix.applyFilterSweep(id, sweep: .lowPass, side: .intro, beats: 8, grids: grids)) == nil && mix == before,
+          "a locked clip keeps its automation")
 }
 
 // MARK: - Summary

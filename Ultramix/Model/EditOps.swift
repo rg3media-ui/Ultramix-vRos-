@@ -93,10 +93,33 @@ nonisolated extension MixDocument {
     }
 
     static func snappedAnchor(_ anchor: Double, _ clip: Clip, _ grid: SourceGrid,
-                              step: Int = Clip.beatsPerBar) -> Int {
+                              step: Int = Clip.beatsPerBar, trimHead: Bool = false) -> Int {
         let lead = snapLead(clip, grid)
         let snapped = Int(((anchor + Double(lead)) / Double(step)).rounded()) * step - lead
-        return max(snapped, minimumAnchor(clip, grid, step: step))
+        return max(snapped, trimHead ? lowestAnchor(clip, grid, step: step) : minimumAnchor(clip, grid, step: step))
+    }
+
+    /// How far left a clip can be moved: until its bar one sits on beat 0,
+    /// the very start of the mix. Whatever the file holds before bar one - a
+    /// pickup, a second of silence - then hangs before the start, and the
+    /// move trims it away (`place`); the clip's edge can be dragged back out
+    /// once the clip stands further right again. Without this a record with
+    /// anything at all before its downbeat could never open a mix on beat 1.
+    ///
+    /// A loop keeps the old limit: what it repeats is its body, and a head
+    /// trimmed to fit would change the loop itself.
+    static func lowestAnchor(_ clip: Clip, _ grid: SourceGrid, step: Int = Clip.beatsPerBar) -> Int {
+        let minimum = minimumAnchor(clip, grid, step: step)
+        return clip.looping ? minimum : min(minimum, 0)
+    }
+
+    /// `clip` with as much of its head trimmed as hangs before beat 0.
+    static func headTrimmed(_ clip: Clip, _ grid: SourceGrid) -> Clip {
+        guard !clip.looping else { return clip }
+        var result = clip
+        let overhang = grid.preRollBeats - clip.trimStart - Double(clip.anchorBeat)
+        if overhang > 1e-9 { result.trimStart += overhang }
+        return result
     }
 
     /// Refuses a move that would take a locked clip with it.
@@ -202,7 +225,8 @@ nonisolated extension MixDocument {
         try checkUnlocked([clips[i]])
         var target = clips[i]
         target.lane = min(max(lane, 0), laneCount - 1)
-        try place(id, anchor: Self.snappedAnchor(anchorBeat, target, grid), lane: target.lane, grids: grids)
+        try place(id, anchor: Self.snappedAnchor(anchorBeat, target, grid, trimHead: true), lane: target.lane,
+                  grids: grids, trimHead: true)
     }
 
     /// Moves a whole selection at once: `id` is the clip under the pointer,
@@ -224,7 +248,7 @@ nonisolated extension MixDocument {
         let dragged = clips[i]
         let moving = clips.filter { ids.contains($0.id) || $0.id == id }
         try checkUnlocked(moving)
-        let beats = Self.snappedAnchor(anchorBeat, dragged, grid, step: step) - dragged.anchorBeat
+        let beats = Self.snappedAnchor(anchorBeat, dragged, grid, step: step, trimHead: true) - dragged.anchorBeat
         let lowest = moving.map(\.lane).min() ?? dragged.lane
         let highest = moving.map(\.lane).max() ?? dragged.lane
         let wanted = min(max(lane, 0), laneCount - 1) - dragged.lane
@@ -241,10 +265,10 @@ nonisolated extension MixDocument {
         for clip in order {
             guard let grid = grids(clip.trackID) else { continue }
             let anchor = clip.anchorBeat + beats
-            guard anchor >= Self.minimumAnchor(clip, grid, step: step) else {
+            guard anchor >= Self.lowestAnchor(clip, grid, step: step) else {
                 throw EditError("The clip is already at the start of the mix.")
             }
-            try result.place(clip.id, anchor: anchor, lane: clip.lane + lanes, grids: grids)
+            try result.place(clip.id, anchor: anchor, lane: clip.lane + lanes, grids: grids, trimHead: true)
         }
         self = result
     }
@@ -267,17 +291,22 @@ nonisolated extension MixDocument {
         for clip in moving {
             guard let grid = grids(clip.trackID) else { continue }
             let anchor = clip.anchorBeat + beats
-            guard anchor >= Self.minimumAnchor(clip, grid) else {
+            guard anchor >= Self.lowestAnchor(clip, grid, step: 1) else {
                 throw EditError("The clip is already at the start of the mix.")
             }
-            try result.place(clip.id, anchor: anchor, lane: clip.lane, grids: grids)
+            try result.place(clip.id, anchor: anchor, lane: clip.lane, grids: grids, trimHead: true)
         }
         self = result
     }
 
     /// Puts a clip at `anchor` on `lane`, exactly - no snapping - with its
     /// tempo point. Its automation is in clip-local beats and needs nothing.
-    private mutating func place(_ id: UUID, anchor: Int, lane: Int, grids: GridLookup) throws {
+    ///
+    /// - Parameter trimHead: a move by hand: what would hang before beat 0
+    ///   is trimmed off the clip's head, so its bar one can stand on the
+    ///   start of the mix (`lowestAnchor`).
+    private mutating func place(_ id: UUID, anchor: Int, lane: Int, grids: GridLookup,
+                                trimHead: Bool = false) throws {
         guard let i = index(of: id) else { return }
         let old = clips[i]
         var clip = old
@@ -285,6 +314,7 @@ nonisolated extension MixDocument {
         clip.anchorBeat = anchor
         let delta = anchor - old.anchorBeat
         if delta == 0 && lane == old.lane { return }
+        if trimHead, let grid = grids(clip.trackID) { clip = Self.headTrimmed(clip, grid) }
         guard fits(clip, grids) else {
             throw EditError("Lane \(lane + 1) is taken at that position.")
         }

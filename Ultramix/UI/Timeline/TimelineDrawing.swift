@@ -101,10 +101,14 @@ struct TimelineSnapshot {
     var marks: [PlacedMark]
     var selectedMark: MarkRef?
     var draftMark: ClosedRange<Double>?
+    /// The stretch of a clip marked for Copy, Cut and Delete, as dragged -
+    /// timeline beats (RangeEdit.swift).
+    var range: ClipRange?
 
     init(session: MixSession, library: Library, tool: TimelineTool, draft: DraftGesture?,
          selection: AutomationSelection? = nil, marquee: CGRect? = nil, accent: Color = .accentColor,
          draftMark: ClosedRange<Double>? = nil) {
+        range = session.rangeSelection
         self.selection = selection
         self.marquee = marquee
         self.accent = accent
@@ -176,6 +180,32 @@ enum TimelineDrawing {
         }
         automation(&context, size, snapshot, layout)
         markSpan(&context, size, snapshot, layout)
+        clipRange(&context, snapshot, layout)
+    }
+
+    /// The marked stretch of a clip: lit, with an edge at either end, over
+    /// the clip's whole height - its stem rows included, since a stretch is
+    /// cut out of all of them together. In the clip tool, each clip's title
+    /// strip is set off as well: that is the part that takes hold of it.
+    private static func clipRange(_ context: inout GraphicsContext, _ snapshot: TimelineSnapshot,
+                                  _ layout: TimelineLayout) {
+        if snapshot.tool == .clips {
+            for clip in snapshot.clips {
+                let rect = layout.rect(for: clip.geometry, lane: clip.lane)
+                let strip = CGRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                   height: min(TimelinePanel.titleHeight, rect.height / 3))
+                context.fill(Path(strip), with: .color(Color.black.opacity(0.16)))
+            }
+        }
+        guard let range = snapshot.range, range.end > range.start,
+              let clip = snapshot.clips.first(where: { $0.id == range.clip }) else { return }
+        let rect = layout.rect(for: clip.geometry, lane: clip.lane)
+        let x0 = max(layout.x(range.start), rect.minX)
+        let x1 = min(layout.x(range.end), rect.maxX)
+        guard x1 > x0 else { return }
+        let lit = CGRect(x: x0, y: rect.minY, width: x1 - x0, height: rect.height)
+        context.fill(Path(lit), with: .color(Color.white.opacity(0.2)))
+        context.stroke(Path(lit), with: .color(snapshot.accent), lineWidth: 1.5)
     }
 
     // MARK: - Background and grid
