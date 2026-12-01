@@ -2599,8 +2599,14 @@ section("transitions: each style's recipe, and the curve outside stays") {
                 }
             }
         }
-        check(clipCurve(doc, lane: 0, .volume)(transition.end) == Automation.silenceDB,
-              "\(style.title): the outgoing song is silent at the end")
+        if style.outgoingKeeps == nil {
+            check(clipCurve(doc, lane: 0, .volume)(transition.end) == Automation.silenceDB,
+                  "\(style.title): the outgoing song is silent at the end")
+        } else {
+            // A hard cut: no fade is written, the clip's own end is the cut.
+            check(clipCurve(doc, lane: 0, .volume)(transition.end) == clipCurve(base, lane: 0, .volume)(transition.end),
+                  "\(style.title): the outgoing song keeps its level to the cut")
+        }
         check(abs(clipCurve(doc, lane: 1, .volume)(transition.end) - Automation.defaultVolumeDB) < 1e-9,
               "\(style.title): the incoming song is at its level at the end")
         check(doc.clips[0].automation.pan.isEmpty == !(style == .stereoDrift || style == .stereoHandoff),
