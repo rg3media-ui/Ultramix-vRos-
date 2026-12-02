@@ -56,6 +56,9 @@ struct ClipDrawItem {
     var warped: SourceGrid? = nil
     /// The stems its lane has a row for when expanded (TimelineLayout.stems).
     var stems: [Stem] = Stem.allCases
+    /// Its song's sections where they lie on the timeline (SongSections);
+    /// empty while sections are not shown or not read yet.
+    var sections: [PlacedSection] = []
 
     /// The automation of a row: the clip's own, or a stem's.
     func automation(_ part: Stem?) -> ClipAutomation {
@@ -161,6 +164,15 @@ struct TimelineSnapshot {
         for clip in document.clips {
             guard let track = library.track(clip.trackID), let grid = track.grid else { continue }
             let geometry = ClipGeometry(clip: clip, grid: grid)
+            var sections: [PlacedSection] = []
+            if session.showSections {
+                let known = library.sections(for: clip.trackID)
+                if !known.isEmpty {
+                    sections = SectionRules.placed(
+                        known, duration: min(library.grid(for: clip.trackID)?.soundEndSeconds ?? grid.durationSeconds, grid.durationSeconds),
+                        pieces: geometry.segments().flatMap { grid.pieces(of: $0) })
+                }
+            }
             clips.append(ClipDrawItem(
                 id: clip.id, trackID: clip.trackID, lane: clip.lane, geometry: geometry, segments: geometry.segments(),
                 title: track.displayName, sourceBPM: grid.bpm, targetBPM: clip.targetBPM,
@@ -173,7 +185,7 @@ struct TimelineSnapshot {
                 stemWaveforms: library.stemWaveforms[clip.trackID], separating: library.separating[clip.trackID],
                 separated: track.stems?.isCurrent == true,
                 selectedPart: session.selection.contains(clip.id) ? session.selectedPart : nil,
-                warped: grid.isWarped ? grid : nil, stems: session.shownStems))
+                warped: grid.isWarped ? grid : nil, stems: session.shownStems, sections: sections))
         }
     }
 }
@@ -511,7 +523,15 @@ enum TimelineDrawing {
         // The clip's own row: the whole clip, or its top row when expanded.
         let own = layout.rowRect(clip.lane, part: nil)
         let top = rect.minY, bottom = clip.expanded ? own.maxY : rect.maxY
-        let waveRect = CGRect(x: rect.minX, y: top + 17, width: rect.width, height: max(8, bottom - top - 21))
+        // With sections shown and room for it, a strip of them under the
+        // title, and the waveform under that.
+        let strip = TimelineDrawing.sectionStrip(rowHeight: bottom - top, hasSections: !clip.sections.isEmpty)
+        let waveRect = CGRect(x: rect.minX, y: top + 17 + strip, width: rect.width,
+                              height: max(8, bottom - top - 21 - strip))
+        if !clip.sections.isEmpty {
+            sections(&inner, clip, CGRect(x: rect.minX, y: top + 17, width: rect.width, height: strip),
+                     waveRect, size, layout)
+        }
         for segment in clip.segments {
             waveform(&inner, segment, clip.waveform, clip, waveRect, color, size, layout)
         }
@@ -545,6 +565,47 @@ enum TimelineDrawing {
                    at: CGPoint(x: max(rect.minX, 0) + 6, y: rect.minY + 2), anchor: .topLeading)
 
         context.stroke(shape, with: .color(color.opacity(clip.selected ? 1 : 0.55)), lineWidth: clip.selected ? 2 : 1)
+    }
+
+    /// How tall the strip of sections under a clip's title is: none on a
+    /// row too low to give it the room - there the sections are a tint and
+    /// a hairline of colour only.
+    static func sectionStrip(rowHeight: CGFloat, hasSections: Bool) -> CGFloat {
+        hasSections && rowHeight >= 58 ? 13 : 0
+    }
+
+    /// A clip's song's sections: each one's stretch of the waveform tinted
+    /// in its colour, a line where it starts, and in the strip above its
+    /// name on that colour. A name stays in view while its section is: it
+    /// is drawn from the window's edge when the section starts before it.
+    private static func sections(_ context: inout GraphicsContext, _ clip: ClipDrawItem, _ strip: CGRect,
+                                 _ wave: CGRect, _ size: CGSize, _ layout: TimelineLayout) {
+        var lines = Path()
+        for section in clip.sections {
+            let x0 = max(layout.x(section.start), strip.minX), x1 = min(layout.x(section.end), strip.maxX)
+            guard x1 > -4, x0 < size.width + 4, x1 - x0 > 0.5 else { continue }
+            let color = LaneStyle.color(hex: section.kind.hex)
+            context.fill(Path(CGRect(x: x0, y: wave.minY - 2, width: x1 - x0, height: wave.height + 6)),
+                         with: .color(color.opacity(0.22)))
+            if strip.height > 0 {
+                let block = CGRect(x: x0 + 0.5, y: strip.minY, width: max(1, x1 - x0 - 1), height: strip.height - 1)
+                context.fill(Path(roundedRect: block, cornerRadius: 2), with: .color(color))
+                let from = max(x0, 0) + 4
+                let name = context.resolve(Text(section.kind.title).font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white))
+                if x1 - from >= name.measure(in: CGSize(width: 400, height: 20)).width + 4 {
+                    context.draw(name, at: CGPoint(x: from, y: block.midY), anchor: .leading)
+                }
+            } else {
+                context.fill(Path(CGRect(x: x0 + 0.5, y: wave.minY - 2, width: max(1, x1 - x0 - 1), height: 2.5)),
+                             with: .color(color))
+            }
+            if section.index > 0 {
+                lines.move(to: CGPoint(x: x0, y: strip.minY))
+                lines.addLine(to: CGPoint(x: x0, y: wave.maxY + 4))
+            }
+        }
+        context.stroke(lines, with: .color(Color.white.opacity(0.4)), lineWidth: 1)
     }
 
     /// An expanded clip's stems, a row each under its own: the stem's

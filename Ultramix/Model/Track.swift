@@ -170,6 +170,10 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
     /// record that does not hold one tempo. They count from bar one at the
     /// tempo set, so a correction of either takes them away.
     var warp: [WarpMarker] = []
+    /// The song's sections as the user set them (SongSections.swift); nil
+    /// while they are the analyser's reading, which is kept nowhere. Like
+    /// the correction, never written by an analyser.
+    var sections: [SongSection]?
 
     var bpm: Double? { manualBPM ?? analysis?.bpm }
     var firstBeatSeconds: Double? { manualFirstBeatSeconds ?? analysis?.firstBeatSeconds }
@@ -286,6 +290,7 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, path, bookmark, title, artist, durationSeconds, addedAt
         case state, analysis, failure, manualBPM, manualFirstBeatSeconds, sourcePath, key, cuePoints, stems, warp
+        case sections
     }
 
     /// Written by hand for one reason: a track with no cue points must save
@@ -310,6 +315,7 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
         if !cuePoints.isEmpty { try c.encode(cuePoints, forKey: .cuePoints) }
         try c.encodeIfPresent(stems, forKey: .stems)
         if !warp.isEmpty { try c.encode(warp, forKey: .warp) }
+        try c.encodeIfPresent(sections, forKey: .sections)
     }
 
     init(from decoder: Decoder) throws {
@@ -341,6 +347,9 @@ nonisolated struct Track: Identifiable, Codable, Sendable, Equatable {
         stems = (try? c.decodeIfPresent(TrackStems.self, forKey: .stems)) ?? nil
         // Unreadable markers are no markers: the grid runs straight.
         warp = ((try? c.decodeIfPresent([WarpMarker].self, forKey: .warp)) ?? nil) ?? []
+        // Unreadable sections are the analyser's again.
+        sections = ((try? c.decodeIfPresent([SongSection].self, forKey: .sections)) ?? nil)
+            .map { SectionRules.valid($0, duration: durationSeconds) }
         // An analysis interrupted by quitting is not running any more.
         if state == .running { state = .pending }
     }

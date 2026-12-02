@@ -92,6 +92,13 @@ struct TimelineBar: View {
                 .accessibilityLabel("Stem Focus")
             }
 
+            Toggle(isOn: Binding(get: { session.showSections }, set: { session.showSections = $0 })) {
+                Text(compact ? "§" : "Sections").fixedSize()
+            }
+            .toggleStyle(.button)
+            .tip("Show each song's sections on its track - intro, verse, chorus, drop, breakdown, outro - coloured and named. They are a first guess: right-click a section to rename it, split it, join it to the one before, or select it to cut, copy or delete. Songs are listened to once in the background to tell verse from chorus.", session)
+            .accessibilityLabel("Song sections")
+
             Divider().frame(height: 16)
 
             // For every clip, so it shows whatever is selected. "Move" and

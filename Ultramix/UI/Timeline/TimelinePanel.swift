@@ -70,6 +70,12 @@ struct TimelinePanel: View {
     @State private var hoveredMark: MarkRef?
     /// The clip under the pointer, for the context menu.
     @State private var hoveredClip: UUID?
+    /// The kind of song section under the pointer, for the context menu.
+    @State private var hoveredSection: SectionKind?
+    /// Where the pointer was last, in timeline beats: what the section
+    /// commands of the context menu work at. Not view state - it changes
+    /// with every move of the mouse, and nothing is drawn from it.
+    @State private var pointer = PointerBeat()
     /// The mix as it was when the drag began, for Auto Mix to compare with.
     @State private var dragBefore: MixDocument?
     /// The automation lane shown last, for A to go back to.
@@ -681,6 +687,13 @@ struct TimelinePanel: View {
             let edge = min(8, rect.width / 4)
             if p.x - rect.minX < edge { return .trim(id: clip.id, edge: .start, started: false) }
             if rect.maxX - p.x < edge { return .trim(id: clip.id, edge: .end, started: false) }
+            // A click on a section's name in the strip under the title marks
+            // that section as the stretch - with ⇧, as well as the ones
+            // marked on other clips.
+            if Self.inSectionStrip(p, clip, layout) {
+                session.selectSection(of: clip.id, atBeat: beat, adding: modifiers.contains(.shift))
+                return .nothing
+            }
             // The title strip takes hold of the clip and moves it; the body
             // below it is time, and a drag there marks a stretch - with ⇧,
             // as well as the stretches marked on other clips.
@@ -1031,6 +1044,16 @@ struct TimelinePanel: View {
         p.y - rect.minY < min(titleHeight, rect.height / 3)
     }
 
+    /// Whether a point on a clip lies in the strip of its song's sections,
+    /// under the title (TimelineDrawing.sectionStrip).
+    static func inSectionStrip(_ p: CGPoint, _ clip: ClipDrawItem, _ layout: TimelineLayout) -> Bool {
+        let rect = layout.rect(for: clip.geometry, lane: clip.lane)
+        let bottom = clip.expanded ? layout.rowRect(clip.lane, part: nil).maxY : rect.maxY
+        let strip = TimelineDrawing.sectionStrip(rowHeight: bottom - rect.minY, hasSections: !clip.sections.isEmpty)
+        let y = p.y - rect.minY - titleHeight
+        return strip > 0 && y >= 0 && y < strip
+    }
+
     /// A stretch's ends land on the Move mode's grid - bars, half bars or
     /// beats - and with ⌘ held on single beats whatever the mode.
     private func rangeSnap(_ beat: Double) -> Double {
@@ -1170,6 +1193,31 @@ struct TimelinePanel: View {
             // not leave it: the marked stretch first, then the lanes to
             // show, then what can be written over its intro and outro.
             let marked = session.activeRange.map { $0.clip == clip.id } ?? false
+            if let kind = hoveredSection {
+                // The song's section under the pointer: its name put right,
+                // its lines moved, or the whole of it marked to work on.
+                Button("Select This \(kind.title)") {
+                    session.selectSection(of: clip.id, atBeat: pointer.beat, adding: NSEvent.modifierFlags.contains(.shift))
+                }
+                Menu("Rename Section (\(kind.title))") {
+                    ForEach(SectionKind.allCases) { other in
+                        Button {
+                            session.nameSection(of: clip.id, atBeat: pointer.beat, other)
+                        } label: {
+                            if other == kind { Label(other.title, systemImage: "checkmark") } else { Text(other.title) }
+                        }
+                    }
+                }
+                Menu("Section Lines") {
+                    Button("Split Section at This Bar") { session.splitSection(of: clip.id, atBeat: pointer.beat) }
+                    Button("Move Nearest Line to This Bar") { session.moveSectionLine(of: clip.id, toBeat: pointer.beat) }
+                    Button("Join With the Section Before") { session.joinSection(of: clip.id, atBeat: pointer.beat) }
+                    Divider()
+                    Button("Reset Sections to Detected") { session.resetSections(of: clip.id) }
+                        .disabled(!library.hasOwnSections(clip.trackID))
+                }
+                Divider()
+            }
             if marked {
                 // The audio, its automation, or both.
                 Button("Copy Audio + Automation") { session.copyRange() }
@@ -1402,6 +1450,9 @@ struct TimelinePanel: View {
                 + (session.stemFocus && tool == .clips ? " With Focus on, pushing it above 0 dB lowers the other stems instead." : "")
         }
         guard let clip else { return "Empty lane: drop a track from the library here. Right-click to paste." }
+        if Self.inSectionStrip(p, clip, layout) {
+            return "The song's sections: click one to select it - then Delete chops it out, or right-click to copy, duplicate or mix it. Right-click to rename a section or move its lines. The names are a first guess."
+        }
         if let kind = tool.kind {
             return "Drawing \(kind == .lowPass ? "low-pass" : kind == .highPass ? "high-pass" : kind.rawValue): click on the line to add a dot and drag it, drag elsewhere to select dots. Press A or 1 to go back to moving tracks."
         }
@@ -1420,6 +1471,7 @@ struct TimelinePanel: View {
         guard case .active(let p) = phase else {
             hoveredMark = nil
             hoveredClip = nil
+            hoveredSection = nil
             hoveredPoint = nil
             if session.hint != nil { session.hint = nil }
             NSCursor.arrow.set()
@@ -1427,6 +1479,11 @@ struct TimelinePanel: View {
         }
         let overClip = layout.lane(atY: p.y).flatMap { clipHit(at: p, lane: $0, layout, snapshot) }?.id
         if hoveredClip != overClip { hoveredClip = overClip }
+        let beat = layout.beat(p.x)
+        pointer.beat = beat
+        let overSection = overClip.flatMap { id in snapshot.clips.first { $0.id == id } }?
+            .sections.first { beat >= $0.start && beat < $0.end }?.kind
+        if hoveredSection != overSection { hoveredSection = overSection }
         let overPoint = pointHit(at: p, layout, snapshot)
         if hoveredPoint != overPoint { hoveredPoint = overPoint }
         let hint = timelineHint(at: p, point: overPoint, layout, snapshot)
@@ -2002,4 +2059,10 @@ struct LaneToggle: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+/// Where the pointer is over the timeline, in beats - a box, so that
+/// writing it on every move of the mouse redraws nothing.
+final class PointerBeat {
+    var beat: Double = 0
 }

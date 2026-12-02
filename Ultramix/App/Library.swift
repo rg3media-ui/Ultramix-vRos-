@@ -65,6 +65,13 @@ final class Library {
     /// Each separated track's stems' waveforms, in the order of
     /// `Stem.allCases`, for the expanded lanes' rows (`prepareStemWaveforms`).
     private(set) var stemWaveforms: [UUID: [Waveform]] = [:]
+    /// The analyser's reading of each song's sections (SectionAnalyzer),
+    /// for the songs asked for with `prepareSections`. What a clip draws is
+    /// `sections(for:)`: the user's own list where there is one.
+    private(set) var detectedSections: [UUID: [SongSection]] = [:]
+    /// Songs being listened to for their vocals and drums, so their
+    /// sections can be named (`listen`).
+    private(set) var listening: Set<UUID> = []
     /// What is selected in the library panel. It lives here, not in the
     /// panel, so that a menu command can act on it too.
     var selection: Set<UUID> = []
@@ -105,6 +112,18 @@ final class Library {
     @ObservationIgnored private var shiftTasks: [ShiftKey: Task<ShiftOutcome, Never>] = [:]
     @ObservationIgnored private var stemFrames: [ShiftKey: StemAudio] = [:]
     @ObservationIgnored private var stemWaveformLoads: Set<UUID> = []
+    /// What each song's sections were read from, to tell when they are due
+    /// again: a grid corrected since, stems that have arrived.
+    @ObservationIgnored private var sectionInputs: [UUID: SectionInput] = [:]
+    @ObservationIgnored private var sectionFeatures: [UUID: SectionFeatures] = [:]
+    @ObservationIgnored private var sectionQueue: [UUID] = []
+    @ObservationIgnored private var sectionRunning: (id: UUID, input: SectionInput)?
+    @ObservationIgnored private var wantedSections: Set<UUID> = []
+    @ObservationIgnored private var stemLevels: [UUID: StemLevels] = [:]
+    @ObservationIgnored private var listenQueue: [UUID] = []
+    @ObservationIgnored private var listenTask: Task<StemLevels?, Never>?
+    /// Songs that could not be listened to this session.
+    @ObservationIgnored private var unlistenable: Set<UUID> = []
     @ObservationIgnored private var separateQueue: [UUID] = []
     @ObservationIgnored private var separators = 0
     @ObservationIgnored private var separateTasks: [UUID: Task<SeparationOutcome, Never>] = [:]
@@ -680,6 +699,12 @@ final class Library {
     }
 
     private func pumpSeparations() {
+        // A song being listened to for its sections gives way: it is
+        // stopped, and heard again when the separations are done.
+        if let listenTask {
+            if !separateQueue.isEmpty { listenTask.cancel() }
+            return
+        }
         while separators < Self.maxSeparators, !separateQueue.isEmpty {
             let id = separateQueue.removeFirst()
             guard track(id) != nil else {
@@ -744,11 +769,19 @@ final class Library {
                 separateTasks[id] = nil
                 separators -= 1
                 finishSeparation(id, outcome)
-                if separateQueue.isEmpty && separators == 0 { separatorModel.release() }
                 pumpSeparations()
+                pumpListening()
+                releaseSeparatorIfIdle()
             }
         }
-        if separateQueue.isEmpty && separators == 0 { separatorModel.release() }
+        releaseSeparatorIfIdle()
+    }
+
+    /// The network is let go once nothing separates and nothing listens.
+    private func releaseSeparatorIfIdle() {
+        if separateQueue.isEmpty && separators == 0 && listenTask == nil && listenQueue.isEmpty {
+            separatorModel.release()
+        }
     }
 
     private func finishSeparation(_ id: UUID, _ outcome: SeparationOutcome) {
@@ -763,6 +796,7 @@ final class Library {
         case .separated(let frames, let waveforms):
             tracks[i].stems = TrackStems(tag: StemSeparator.tag, frames: frames)
             stemWaveforms[id] = waveforms
+            stemLevels[id] = nil
             save()
             serveSeparation(id, true)
             enforceCacheLimit()
@@ -786,6 +820,7 @@ final class Library {
     private func removeStemFiles(of id: UUID, keepStored: Bool = false) {
         for key in stemFrames.keys where key.track == id { stemFrames[key] = nil }
         stemWaveforms[id] = nil
+        stemLevels[id] = nil
         if let names = try? FileManager.default.contentsOfDirectory(atPath: cacheDirectory.path) {
             for name in names where CacheSweep.stem(in: name)?.id == id {
                 try? FileManager.default.removeItem(at: cacheDirectory.appendingPathComponent(name))
@@ -821,7 +856,11 @@ final class Library {
                     return built
                 }.value
                 stemWaveformLoads.remove(id)
-                if let waveforms, track(id)?.stems?.isCurrent == true { stemWaveforms[id] = waveforms }
+                if let waveforms, track(id)?.stems?.isCurrent == true {
+                    stemWaveforms[id] = waveforms
+                    // Its sections can be named by its stems now.
+                    if wantedSections.contains(id) { prepareSections([id]) }
+                }
             }
         }
     }
@@ -841,6 +880,188 @@ final class Library {
     private func cacheURL(_ id: UUID) -> URL { cacheDirectory.appendingPathComponent("\(id.uuidString).f32") }
     private func waveformURL(_ id: UUID) -> URL { cacheDirectory.appendingPathComponent("\(id.uuidString).wave") }
     private func loudnessURL(_ id: UUID) -> URL { cacheDirectory.appendingPathComponent("\(id.uuidString).loud") }
+
+    // MARK: - Sections
+
+    private struct SectionInput: Equatable {
+        var grid: SourceGrid
+        var stems: Bool
+    }
+
+    private func levelsURL(_ id: UUID) -> URL {
+        cacheDirectory.appendingPathComponent(StemFiles.levelsName(id))
+    }
+
+    /// A song's sections as they are drawn: the user's own where they were
+    /// ever touched, else the analyser's reading - empty until
+    /// `prepareSections` has got to it.
+    func sections(for id: UUID) -> [SongSection] {
+        track(id)?.sections ?? detectedSections[id] ?? []
+    }
+
+    /// Whether the sections are the user's own, not the analyser's.
+    func hasOwnSections(_ id: UUID) -> Bool { track(id)?.sections != nil }
+
+    /// Reads, in the background, the sections of songs that have none read
+    /// yet, or whose grid or stems have changed since. One at a time. A
+    /// song without decoded audio waits for it: the mix asks again when it
+    /// is there. Songs the user has set the sections of are left alone.
+    ///
+    /// Sections are named by where somebody sings and where the drums play.
+    /// A separated song's stems say that; any other is listened to once
+    /// (`listen`), and until that is done its sections carry the names the
+    /// level alone gives.
+    func prepareSections(_ ids: some Sequence<UUID>) {
+        let ids = Set(ids)
+        // What is kept for songs no longer asked for is let go.
+        if sectionFeatures.count > 80 {
+            for id in sectionFeatures.keys where !ids.contains(id) { sectionFeatures[id] = nil }
+        }
+        for id in ids {
+            wantedSections.insert(id)
+            guard let track = track(id), track.sections == nil, track.state == .done, let grid = grid(for: id) else { continue }
+            let input = SectionInput(grid: grid, stems: knownLevels(id) != nil)
+            guard sectionInputs[id] != input, sectionRunning.map({ $0.id != id || $0.input != input }) ?? true,
+                  !sectionQueue.contains(id) else { continue }
+            sectionQueue.append(id)
+        }
+        pumpSections()
+    }
+
+    /// How loud the song's vocals and drums are along it, if that is known:
+    /// from its stems' waveforms, or from an earlier listening. Where it is
+    /// not, getting it is started - `prepareSections` runs again when it is
+    /// there.
+    private func knownLevels(_ id: UUID) -> StemLevels? {
+        if let known = stemLevels[id] { return known }
+        if track(id)?.stems?.isCurrent == true {
+            guard let waveforms = stemWaveforms[id] else {
+                prepareStemWaveforms([id])
+                return nil
+            }
+            stemLevels[id] = StemLevels(waveforms: waveforms)
+            return stemLevels[id]
+        }
+        if let data = try? Data(contentsOf: levelsURL(id)), let stored = StemLevels(data: data) {
+            stemLevels[id] = stored
+            return stored
+        }
+        listen(id)
+        return nil
+    }
+
+    private func pumpSections() {
+        guard sectionRunning == nil else { return }
+        while !sectionQueue.isEmpty {
+            let id = sectionQueue.removeFirst()
+            guard let track = track(id), track.sections == nil, let grid = grid(for: id) else { continue }
+            let features = sectionFeatures[id]
+            let audio = features == nil ? audio(for: id) : nil
+            guard features != nil || audio != nil else { continue }
+            let levels = stemLevels[id]
+            let input = SectionInput(grid: grid, stems: levels != nil)
+            sectionRunning = (id, input)
+            Task {
+                let read = await Task.detached(priority: .utility) { () -> (SectionFeatures, [SongSection]) in
+                    let features = features ?? SectionFeatures(audio: audio!)
+                    return (features, SectionAnalyzer.sections(features: features, grid: grid, stems: levels))
+                }.value
+                sectionRunning = nil
+                if self.track(id) != nil {
+                    sectionFeatures[id] = read.0
+                    sectionInputs[id] = input
+                    if detectedSections[id] != read.1 { detectedSections[id] = read.1 }
+                    // The grid may have been corrected while it ran.
+                    prepareSections([id])
+                }
+                pumpSections()
+            }
+            return
+        }
+    }
+
+    /// Sets a song's sections as the user's own, or - nil - gives them back
+    /// to the analyser. Saves only when they changed.
+    func setSections(_ id: UUID, _ sections: [SongSection]?) {
+        guard let i = index[id] else { return }
+        let valid = sections.map { SectionRules.valid($0, duration: tracks[i].durationSeconds) }
+        guard tracks[i].sections != valid else { return }
+        tracks[i].sections = valid
+        save()
+        if valid == nil { prepareSections([id]) }
+    }
+
+    private func forgetSections(_ id: UUID) {
+        detectedSections[id] = nil
+        sectionInputs[id] = nil
+        sectionFeatures[id] = nil
+        stemLevels[id] = nil
+        wantedSections.remove(id)
+        sectionQueue.removeAll { $0 == id }
+        listenQueue.removeAll { $0 == id }
+        listening.remove(id)
+    }
+
+    /// Has a song separated for what its sections' names need alone - how
+    /// loud its vocals and drums are along it - and keeps that, a few
+    /// kilobytes in the cache; the stems themselves are not kept. One song
+    /// at a time, and never while a separation the user asked for runs.
+    private func listen(_ id: UUID) {
+        guard !unlistenable.contains(id), !listening.contains(id), track(id) != nil else { return }
+        listening.insert(id)
+        listenQueue.append(id)
+        pumpListening()
+    }
+
+    private func pumpListening() {
+        guard listenTask == nil, separators == 0, separateQueue.isEmpty else { return }
+        while !listenQueue.isEmpty {
+            let id = listenQueue.removeFirst()
+            // Without its audio it is dropped: the mix asks again when the
+            // audio is there.
+            guard track(id) != nil, track(id)?.stems?.isCurrent != true, let source = audio(for: id) else {
+                listening.remove(id)
+                continue
+            }
+            let holder = separatorModel
+            let file = levelsURL(id)
+            let work = Task.detached(priority: .utility) { () -> StemLevels? in
+                do {
+                    let model = try holder.model()
+                    var listener = StemListener(frames: source.frameCount)
+                    try StemSeparator.separate(source, model: model) { stem, left, right, count in
+                        listener.add(stem: stem, left: left, right: right, count: count)
+                    }
+                    let levels = listener.levels
+                    try? levels.data().write(to: file)
+                    return levels
+                } catch {
+                    return nil
+                }
+            }
+            listenTask = work
+            Task {
+                let levels = await work.value
+                let stopped = work.isCancelled
+                listenTask = nil
+                listening.remove(id)
+                if let levels, track(id) != nil {
+                    stemLevels[id] = levels
+                    if wantedSections.contains(id) { prepareSections([id]) }
+                } else if stopped, track(id) != nil {
+                    // Stopped for a separation: heard again after it.
+                    listening.insert(id)
+                    listenQueue.insert(id, at: 0)
+                } else {
+                    unlistenable.insert(id)
+                }
+                pumpSeparations()
+                pumpListening()
+                releaseSeparatorIfIdle()
+            }
+            return
+        }
+    }
 
     // MARK: - Import and removal
 
@@ -992,6 +1213,8 @@ final class Library {
             try? FileManager.default.removeItem(at: cacheURL(track.id))
             try? FileManager.default.removeItem(at: waveformURL(track.id))
             try? FileManager.default.removeItem(at: loudnessURL(track.id))
+            try? FileManager.default.removeItem(at: levelsURL(track.id))
+            forgetSections(track.id)
             let copy = workspace.url(forStoredPath: track.path)
             let madeByUs = track.path.hasPrefix("Audio/") && track.sourcePath != copy.standardizedFileURL.path
             if madeByUs {

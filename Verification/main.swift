@@ -7175,5 +7175,174 @@ section("delete closing the gap: a verse chopped out, the mix after it following
 
 // MARK: - Summary
 
+// MARK: - Song sections
+
+section("sections: kept in order, renamed, split, joined, a line moved") {
+    let song = [SongSection(startSeconds: 0, kind: .intro), SongSection(startSeconds: 10, kind: .verse),
+                SongSection(startSeconds: 30, kind: .chorus)]
+    // Out of order, one past the end, two on one spot: put right.
+    let messy = [SongSection(startSeconds: 30, kind: .chorus), SongSection(startSeconds: 2, kind: .intro),
+                 SongSection(startSeconds: 10, kind: .verse), SongSection(startSeconds: 10.2, kind: .bridge),
+                 SongSection(startSeconds: 49.8, kind: .outro)]
+    check(SectionRules.valid(messy, duration: 50) == song, "sorted, the first from 0, doubles and the tail dropped")
+    check(SectionRules.index(song, atSeconds: 9.99) == 0 && SectionRules.index(song, atSeconds: 10) == 1
+          && SectionRules.index(song, atSeconds: 49) == 2, "a moment lies in the section that started last")
+    check(SectionRules.span(song, 1, duration: 50).map { $0.start == 10 && $0.end == 30 } == true, "verse 10…30")
+    check(SectionRules.span(song, 2, duration: 50).map { $0.end == 50 } == true, "the last runs to the end of the music")
+
+    check(SectionRules.relabelling(song, atSeconds: 12, as: .preChorus).map(\.kind) == [.intro, .preChorus, .chorus],
+          "renamed where the pointer is")
+    let split = SectionRules.splitting(song, atSeconds: 20, duration: 50)
+    check(split.map(\.startSeconds) == [0, 10, 20, 30] && split.map(\.kind) == [.intro, .verse, .verse, .chorus],
+          "split: two of its kind")
+    check(SectionRules.splitting(song, atSeconds: 10.3, duration: 50) == song, "no line beside a line")
+    check(SectionRules.joiningWithPrevious(song, atSeconds: 15).map(\.kind) == [.intro, .chorus], "the verse joins the intro")
+    check(SectionRules.joiningWithPrevious(song, atSeconds: 5) == song, "the first has nothing before it")
+    check(SectionRules.movingNearestLine(song, toSeconds: 26, duration: 50).map(\.startSeconds) == [0, 10, 26],
+          "the chorus line, nearest, moves")
+    check(SectionRules.movingNearestLine(song, toSeconds: 2, duration: 50).map(\.startSeconds) == [0, 2, 30],
+          "the verse line moves back")
+    check(SectionRules.movingNearestLine(song, toSeconds: 49.9, duration: 50) == song, "not into the last half second")
+}
+
+section("sections: where they lie on a clip, looped and warped") {
+    let song = [SongSection(startSeconds: 0, kind: .intro), SongSection(startSeconds: 10, kind: .verse),
+                SongSection(startSeconds: 30, kind: .chorus)]
+    // 120 BPM: two beats a second. The file starts at beat 96; the clip
+    // shows beats 100…180 of the timeline.
+    let one = [SourcePiece(start: 100, end: 180, fileStart: 96, bpm: 120)]
+    let placed = SectionRules.placed(song, duration: 50, pieces: one)
+    check(placed == [PlacedSection(index: 0, kind: .intro, start: 100, end: 116),
+                     PlacedSection(index: 1, kind: .verse, start: 116, end: 156),
+                     PlacedSection(index: 2, kind: .chorus, start: 156, end: 180)], "trimmed to the clip: \(placed)")
+    check(SectionRules.seconds(atBeat: 120, pieces: one) == 12, "beat 120 plays second 12")
+    check(SectionRules.seconds(atBeat: 99, pieces: one) == nil, "nothing plays outside the clip")
+
+    // A loop: the same forty beats twice.
+    let loop = [SourcePiece(start: 100, end: 140, fileStart: 96, bpm: 120),
+                SourcePiece(start: 140, end: 180, fileStart: 136, bpm: 120)]
+    check(SectionRules.placed(song, duration: 50, pieces: loop).map { [$0.start, $0.end] }
+          == [[100, 116], [116, 140], [140, 156], [156, 180]], "each copy shows its own")
+
+    // A warp marker in the middle of a section: two pieces, one stretch.
+    let warped = [SourcePiece(start: 0, end: 10, fileStart: 0, bpm: 120),
+                  SourcePiece(start: 10, end: 20, fileStart: 5, bpm: 60)]
+    check(SectionRules.placed([SongSection(startSeconds: 0, kind: .groove)], duration: 100, pieces: warped)
+          == [PlacedSection(index: 0, kind: .groove, start: 0, end: 20)], "one section across a marker")
+
+    // 120 BPM, bar one at 0.5 s: bars every 2 s from there.
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0.5, durationSeconds: 60)
+    check(near(grid.nearestBarSeconds(5.2), 4.5, 1e-9), "5.2 s is nearest the bar at 4.5 s")
+    check(near(grid.nearestBarSeconds(5.6), 6.5, 1e-9), "5.6 s is nearest the bar at 6.5 s")
+}
+
+section("sections: with the track, and only once they are the user's") {
+    var track = Track(path: "Audio/a.wav", bookmark: nil, title: "a", artist: nil, durationSeconds: 50)
+    let plain = try! Track.encodeLibrary([track])
+    check(!String(decoding: plain, as: UTF8.self).contains("sections"), "none written while they are the analyser's")
+    track.sections = [SongSection(startSeconds: 0, kind: .intro), SongSection(startSeconds: 10, kind: .breakFill)]
+    let stored = try! Track.encodeLibrary([track])
+    check(String(decoding: stored, as: UTF8.self).contains("\"break\""), "a break is written as \"break\"")
+    check((try? Track.decodeLibrary(stored))?.first?.sections == track.sections, "and read back")
+}
+
+section("sections: the cut that keeps the phrases") {
+    // 32 bars, strong changes at bars 8 and 24. Each section costs 0.55 and
+    // earns 0.3 for eight bars: [0, 8, 24] scores 2·(1 + 0.3 − 0.55) − 0.25.
+    var strength = [Double](repeating: 0, count: 33)
+    strength[8] = 1
+    strength[24] = 1
+    check(SectionAnalyzer.cut(strength) == [0, 8, 24], "lines where the song changes: \(SectionAnalyzer.cut(strength))")
+    // A fill: the change is heard a bar early, 0.9 at bar 15 against 0.7
+    // at 16. Cut at 15 nothing speaks for the lengths (0.9 − 0.55 − 0.55);
+    // cut at 16 both halves are phrases (0.7 + 0.3 − 0.55 + 0.3 − 0.55).
+    strength = [Double](repeating: 0, count: 33)
+    strength[15] = 0.9
+    strength[16] = 0.7
+    check(SectionAnalyzer.cut(strength) == [0, 16], "the phrase line wins over the fill: \(SectionAnalyzer.cut(strength))")
+    // Nothing changes: one section.
+    check(SectionAnalyzer.cut([Double](repeating: 0, count: 33)) == [0], "no change, no lines")
+    // Two strong lines two bars apart are one change heard twice.
+    strength = [Double](repeating: 0, count: 33)
+    strength[16] = 2
+    strength[18] = 1.5
+    check(SectionAnalyzer.cut(strength) == [0, 16], "nothing inside a song is shorter than four bars")
+}
+
+/// A song for the section analyser, a bar at a time: 120 BPM from the first
+/// sample, so a bar is 2 s - twenty hops. Every band of a bar at `power`,
+/// the kick and bass bands at `low`; the same chord throughout.
+func sectionSong(_ bars: [(power: Float, low: Float)]) -> (features: SectionFeatures, grid: SourceGrid) {
+    let hops = bars.count * 20
+    var bands = [Float](repeating: 0, count: hops * SectionFeatures.bandCount)
+    var chroma = [Float](repeating: 0, count: hops * 12)
+    for (bar, level) in bars.enumerated() {
+        for hop in (bar * 20)..<((bar + 1) * 20) {
+            for band in 0..<SectionFeatures.bandCount {
+                bands[hop * SectionFeatures.bandCount + band] = SectionFeatures.lowBands.contains(band) ? level.low : level.power
+            }
+            for pitch in [0, 4, 7] { chroma[hop * 12 + pitch] = 1 }
+        }
+    }
+    return (SectionFeatures(count: hops, bands: bands, chroma: chroma),
+            SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: Double(bars.count) * 2))
+}
+
+section("sections: read from the level alone") {
+    // Intro 8 bars (10 dB down, no bass), 16 full, a breakdown of 8 with
+    // the kick and bass out, 8 full again, 8 quieter to end.
+    let full: (Float, Float) = (1e-2, 1e-2), quiet: (Float, Float) = (1e-3, 1e-5), thin: (Float, Float) = (1e-3, 1e-6)
+    let song = sectionSong(Array(repeating: quiet, count: 8) + Array(repeating: full, count: 16)
+                           + Array(repeating: thin, count: 8) + Array(repeating: full, count: 8)
+                           + Array(repeating: quiet, count: 8))
+    let sections = SectionAnalyzer.sections(features: song.features, grid: song.grid)
+    check(sections.map(\.startSeconds) == [0, 16, 48, 64, 80], "lines on bars 9, 25, 33 and 41: \(sections.map(\.startSeconds))")
+    check(sections.map(\.kind) == [.intro, .groove, .breakdown, .drop, .outro], "named \(sections.map(\.kind.title))")
+    // Too short to cut up.
+    check(SectionAnalyzer.sections(features: sectionSong(Array(repeating: full, count: 6)).features,
+                                   grid: SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 12)).isEmpty,
+          "six bars are not a song")
+}
+
+section("sections: named by the stems - who sings, and how loud") {
+    // Intro 8, verse 16, chorus 8, verse 8, chorus 8, outro 8. The verses
+    // 2.2 dB under the choruses and sung at half the level; nobody sings in
+    // the intro and outro. The drums play throughout.
+    let verse: (Float, Float) = (0.6e-2, 0.6e-2), chorus: (Float, Float) = (1e-2, 1e-2), ends: (Float, Float) = (0.3e-2, 0.3e-2)
+    let form: [((Float, Float), Int, Float)] = [(ends, 8, 0.0005), (verse, 16, 0.05), (chorus, 8, 0.1),
+                                               (verse, 8, 0.05), (chorus, 8, 0.1), (ends, 8, 0.0005)]
+    let song = sectionSong(form.flatMap { Array(repeating: $0.0, count: $0.1) })
+    let vocals = form.flatMap { [Float](repeating: $0.2, count: $0.1 * 20) }
+    let stems = StemLevels(secondsPerBucket: 0.1, vocals: vocals, drums: [Float](repeating: 0.1, count: vocals.count))
+    let sections = SectionAnalyzer.sections(features: song.features, grid: song.grid, stems: stems)
+    check(sections.map(\.startSeconds) == [0, 16, 48, 64, 80, 96], "lines: \(sections.map(\.startSeconds))")
+    check(sections.map(\.kind) == [.intro, .verse, .chorus, .verse, .chorus, .outro], "named \(sections.map(\.kind.title))")
+}
+
+section("sections: a song's vocals and drums heard, and kept small") {
+    // 1 s of stems in blocks of 3000 frames: drums at 0.5, vocals at 0.2
+    // for the first half second and silent after.
+    var listener = StemListener(frames: 44_100)
+    let loud = [Float](repeating: 0.5, count: 3000), soft = [Float](repeating: 0.2, count: 3000), none = [Float](repeating: 0, count: 3000)
+    var done = 0
+    while done < 44_100 {
+        let n = min(3000, 44_100 - done)
+        listener.add(stem: 0, left: loud, right: loud, count: n)
+        listener.add(stem: 1, left: none, right: none, count: n)
+        let sung = done < 21_000 ? soft : none
+        listener.add(stem: 2, left: sung, right: sung, count: n)
+        done += n
+    }
+    let levels = listener.levels
+    check(levels.drums.count == 10 && levels.drums.allSatisfy { abs($0 - 0.5) < 1e-5 }, "ten buckets of drums at 0.5")
+    // The fifth bucket is frames 17 640…22 050, sung for 3360 of its 4410:
+    // 0.2 · √(3360 / 4410) = 0.17457.
+    check(abs(levels.vocals[0] - 0.2) < 1e-5 && abs(levels.vocals[4] - 0.17457) < 1e-4
+          && levels.vocals[5] == 0, "vocals to 21 000 frames: \(levels.vocals)")
+    check(StemLevels(data: levels.data()) == levels, "written and read back")
+    check(StemLevels(data: levels.data().dropLast(3)) == nil, "a file cut short is not read")
+    check(CacheSweep.orphans(among: ["\(UUID().uuidString).ht1.lvl"], keeping: []).count == 1, "swept with its track")
+}
+
 print("\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

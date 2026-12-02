@@ -240,6 +240,96 @@ final class MixSession {
         }
     }
 
+    /// Whether clips show their songs' sections - intro, verse, chorus…
+    /// (SongSections.swift). Remembered on this Mac. Switched on, the
+    /// sections of the songs in the mix are read.
+    var showSections: Bool = UserDefaults.standard.object(forKey: "showSections") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showSections, forKey: "showSections")
+            prepareSections()
+        }
+    }
+
+    /// Has the sections of every song in the mix read, while they are shown.
+    private func prepareSections() {
+        guard showSections, !document.clips.isEmpty else { return }
+        library.prepareSections(document.clips.map(\.trackID))
+    }
+
+    /// A clip's song where the clip plays it: the pieces of the timeline
+    /// that play the file, and where the music in it ends.
+    private func sectionGround(_ id: UUID) -> (clip: Clip, grid: SourceGrid, pieces: [SourcePiece], duration: Double)? {
+        guard let clip = document.clips.first(where: { $0.id == id }), let grid = library.grid(for: clip.trackID) else { return nil }
+        let pieces = ClipGeometry(clip: clip, grid: grid).segments().flatMap { grid.pieces(of: $0) }
+        return (clip, grid, pieces, min(grid.soundEndSeconds ?? grid.durationSeconds, grid.durationSeconds))
+    }
+
+    /// The section of a clip's song that plays at a timeline beat, and
+    /// where on the timeline it lies.
+    func section(of id: UUID, atBeat beat: Double) -> PlacedSection? {
+        guard let ground = sectionGround(id) else { return nil }
+        let sections = library.sections(for: ground.clip.trackID)
+        return SectionRules.placed(sections, duration: ground.duration, pieces: ground.pieces)
+            .first { beat >= $0.start && beat < $0.end }
+    }
+
+    /// Changes the sections of a clip's song by hand: `change` gets the
+    /// list as it stands, the moment of the song under `beat`, the song's
+    /// grid and how long its music is. From then on the list is the user's
+    /// own (`Track.sections`).
+    private func editSections(_ id: UUID, atBeat beat: Double,
+                              _ change: ([SongSection], Double, SourceGrid, Double) -> [SongSection]) {
+        guard let ground = sectionGround(id),
+              let seconds = SectionRules.seconds(atBeat: beat, pieces: ground.pieces) else { return }
+        let sections = library.sections(for: ground.clip.trackID)
+        guard !sections.isEmpty else { return }
+        library.setSections(ground.clip.trackID, change(sections, seconds, ground.grid, ground.duration))
+    }
+
+    /// Another name for the section under `beat`.
+    func nameSection(of id: UUID, atBeat beat: Double, _ kind: SectionKind) {
+        editSections(id, atBeat: beat) { sections, seconds, _, _ in
+            SectionRules.relabelling(sections, atSeconds: seconds, as: kind)
+        }
+    }
+
+    /// A new section line on the bar line nearest `beat`.
+    func splitSection(of id: UUID, atBeat beat: Double) {
+        editSections(id, atBeat: beat) { sections, seconds, grid, duration in
+            SectionRules.splitting(sections, atSeconds: grid.nearestBarSeconds(seconds), duration: duration)
+        }
+    }
+
+    /// The section under `beat` made part of the one before it.
+    func joinSection(of id: UUID, atBeat beat: Double) {
+        editSections(id, atBeat: beat) { sections, seconds, _, _ in
+            SectionRules.joiningWithPrevious(sections, atSeconds: seconds)
+        }
+    }
+
+    /// The section line nearest `beat` moved to the bar line nearest it.
+    func moveSectionLine(of id: UUID, toBeat beat: Double) {
+        editSections(id, atBeat: beat) { sections, seconds, grid, duration in
+            SectionRules.movingNearestLine(sections, toSeconds: grid.nearestBarSeconds(seconds), duration: duration)
+        }
+    }
+
+    /// The song's sections given back to the analyser.
+    func resetSections(of id: UUID) {
+        guard let clip = document.clips.first(where: { $0.id == id }) else { return }
+        library.setSections(clip.trackID, nil)
+    }
+
+    /// Marks the section under `beat` as the clip's stretch, for Delete,
+    /// Copy, Duplicate and the rest (RangeEdit.swift); with `adding` the
+    /// other clips keep theirs.
+    func selectSection(of id: UUID, atBeat beat: Double, adding: Bool = false) {
+        guard let placed = section(of: id, atBeat: beat) else { return }
+        selection = adding ? selection.union([id]) : [id]
+        tool = .clips
+        markRange(ClipRange(clip: id, start: placed.start.rounded(), end: placed.end.rounded()), adding: adding)
+    }
+
     /// What the thing under the pointer is and what can be done with it,
     /// for the tip line at the bottom of the window (Tips.swift). View
     /// state; nil over nothing in particular.
@@ -1465,6 +1555,7 @@ final class MixSession {
             .filter { library.stems(for: $0.track, pitch: $0.pitch) == nil }
         library.prepareShifts(shifts + stems)
         prepareExpandedStems()
+        prepareSections()
     }
 
     /// Every track the mix plays, decoded, every pitch shift rendered and

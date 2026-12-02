@@ -20,7 +20,9 @@
 import Foundation
 
 nonisolated enum CacheSweep {
-    static let ownedExtensions: Set<String> = ["f32", "wave", "loud"]
+    /// "lvl" is how loud a song's vocals and drums are along it
+    /// (`StemFiles.levelsName`), kept for the names of its sections.
+    static let ownedExtensions: Set<String> = ["f32", "wave", "loud", "lvl"]
     /// Names the key shifter's output. A new tag when its sound changes, so
     /// shifts rendered by an older version are never played again.
     static let shiftTag = "sw1"

@@ -51,6 +51,13 @@ nonisolated enum StemFiles {
         "\(track.uuidString).\(StemSeparator.tag).\(stem.name).wave"
     }
 
+    /// `<track>.<tag>.lvl` in the cache: how loud the vocals and the drums
+    /// are along the song (`StemLevels`), from a separation that kept
+    /// nothing else - what the sections' names are read from.
+    static func levelsName(_ track: UUID) -> String {
+        "\(track.uuidString).\(StemSeparator.tag).lvl"
+    }
+
     /// `<track>.<tag>.<stem>.f32` in the cache: the stored stem decoded; at
     /// a pitch shift `<track>.<tag>.<stem>.k+2.sw1.f32`, shifted like a song.
     static func cachedName(_ track: UUID, _ stem: Stem, pitch: PitchShift = .none) -> String {
