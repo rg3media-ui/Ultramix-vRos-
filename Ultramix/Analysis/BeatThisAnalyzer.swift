@@ -15,13 +15,36 @@
 //  kept on overlap, a beat where a logit is positive and largest within
 //  ±3 frames.
 //
+//  Version 2 lets the network decide the two things the header says it
+//  decides, which version 1 left to the kick after all:
+//
+//   - On-beat or off-beat. The kick fit puts the lines where most kicks are.
+//     A record whose kick plays the one and the "and" of two - Miami bass,
+//     much hip-hop - has as many kicks between the beats as on them, and the
+//     fit took the off-beat: every line half a beat out, tempo exact. Where
+//     the network's beats sit a quarter beat or more from the lines, hold
+//     their place through the track, and a fair share of the kicks are on
+//     them too, the lines go there (`onNetworkBeats`). The share is what
+//     keeps a mechanical fixture right: there the network hears the hats,
+//     and no kick is anywhere near them.
+//
+//   - Bar one. "Where the kick keeps playing" - six beats of eight - is the
+//     start of a house record and nowhere in particular on a pop or hip-hop
+//     one: on a library of 350 such songs bar one was more than ten seconds
+//     in on 127 of them and beyond two minutes on nine, on whichever fill
+//     happened to have six kicks in a row. A clip is placed, mixed and given
+//     its tempo point by its bar one, so those songs came in with minutes of
+//     "intro" hanging to the left. Bar one is now the first bar the network
+//     hears and goes on hearing (`barOne`); the kick's groove start is kept
+//     for when the network has no steady bars to offer.
+//
 
 import Foundation
 import Accelerate
 
 nonisolated enum BeatThisAnalyzer {
     /// Bump when a change would give a different grid for the same track.
-    static let version = 1
+    static let version = 2
 
     static let sampleRate = 22_050.0
     static let fftSize = 1024
@@ -319,6 +342,7 @@ nonisolated enum BeatThisAnalyzer {
             let fitEvents = T.kickEvents(events, kick)
             grid = T.roundedTempo(fitEvents, kicked)
             eventsInRange = fitEvents.count
+            if let moved = onNetworkBeats(grid, beats: beats, kicks: fitEvents) { grid = moved }
         } else {
             // No kick to fit to: the line through the network's beats.
             let start = T.Grid(period: rough, phase: T.densestPhase(beatEvents, period: rough))
@@ -330,13 +354,16 @@ nonisolated enum BeatThisAnalyzer {
             throw Failure(reason: "Beat This! found no steady beat.")
         }
 
-        // Bar one: where the groove starts, as the other analyser finds it,
-        // moved to the beat of the bar the network's downbeats agree on -
-        // but only while the network is hearing the same beats as the grid.
-        // On a mechanical fixture it hears the hats instead, and its bar
-        // phase then says nothing about the kicks.
+        // Bar one: the first bar the network hears (`barOne`) - but only
+        // while the network is hearing the same beats as the grid. On a
+        // mechanical fixture it hears the hats instead, and its bars then
+        // say nothing about the kicks: there, and wherever its downbeats
+        // do not agree, bar one is where the groove starts, as the other
+        // analyser finds it.
         let groove = T.firstDownbeat(grid: grid, kick: kick, flux: flux, duration: duration)
-        let heard = share(beats, on: grid, tolerance: beatTolerance) >= 0.5
+        // Two beats in five on the lines: a network counting in double time
+        // has every other beat between them, and is still hearing this grid.
+        let heard = share(beats, on: grid, tolerance: beatTolerance) >= 0.4
         let bar = heard ? barOne(grid: grid, groove: groove.time, downbeats: downbeats) : nil
         let first = bar?.time ?? groove.time
         let downbeatConfidence = bar?.agreement ?? groove.confidence
@@ -347,26 +374,106 @@ nonisolated enum BeatThisAnalyzer {
                              version: version, algorithm: .beatThis)
     }
 
-    /// The beat nearest `groove` whose place in the bar the most downbeats
-    /// share, and the share of downbeats that agree; nil unless at least
-    /// eight downbeats fall on the grid and three in five agree - a split
-    /// vote is the network hearing bars where this grid has none, and the
-    /// other analyser's downbeat is then the better answer.
+    /// The network's beats must lie this far from the kick's lines, as a
+    /// share of a beat, before the lines are moved onto them. Nearer than
+    /// that the two agree on which beat it is, and the kick knows better
+    /// where exactly.
+    static let offBeatBeyond = 0.25
+    /// This share of the network's beats must sit on the moved lines -
+    static let networkHolds = 0.6
+    /// - and no more than this share on the lines as they are. A network
+    /// counting in double time has a beat on both, and then says nothing
+    /// about which of the two is the beat.
+    static let networkElsewhere = 0.3
+    /// And the moved lines must carry at least this share of the kicks the
+    /// kick fit's own lines do.
+    static let kicksFollow = 0.5
+
+    /// The grid moved onto the network's beats, where the kick fit and the
+    /// network disagree about which half of the beat is the beat - or nil,
+    /// where they agree or the kicks do not bear the network out. The tempo
+    /// is kept; the kicks near the network's beats place the line.
+    static func onNetworkBeats(_ grid: TempoAnalyzer.Grid, beats: [Double],
+                               kicks: [TempoAnalyzer.Event]) -> TempoAnalyzer.Grid? {
+        typealias T = TempoAnalyzer
+        let period = grid.period
+        guard period > 0, beats.count >= 16 else { return nil }
+        func wrapped(_ x: Double) -> Double {
+            var y = x.truncatingRemainder(dividingBy: period)
+            if y > period / 2 { y -= period }
+            if y < -period / 2 { y += period }
+            return y
+        }
+        let heard = T.densestPhase(beats.map { T.Event(time: $0, weight: 1) }, period: period)
+        guard abs(wrapped(heard - grid.phase)) > offBeatBeyond * period else { return nil }
+        let network = T.Grid(period: period, phase: heard)
+        guard share(beats, on: network, tolerance: beatTolerance) >= networkHolds,
+              share(beats, on: grid, tolerance: beatTolerance) <= networkElsewhere else { return nil }
+        // The network is good to a frame or two; the kicks within reach of
+        // its beats say where the line is.
+        let near = kicks.filter { abs(wrapped($0.time - heard)) <= 0.050 }
+        guard near.count >= 16 else { return nil }
+        var moved = T.Grid(period: period, phase: T.densestPhase(near, period: period), coherence: grid.coherence)
+        let matches = T.nearestEvents(kicks, moved, tolerance: T.fitTolerance)
+        let before = T.nearestEvents(kicks, grid, tolerance: T.fitTolerance)
+        guard matches.count >= 16, Double(matches.count) >= kicksFollow * Double(before.count) else { return nil }
+        moved.matched = matches.count
+        moved.residual = T.residual(matches, moved)
+        return T.rebased(moved)
+    }
+
+    /// A downbeat is where the music starts when this many more are heard
+    /// within the next `barRunBeats` beats: four bars - or two of the
+    /// network's, where it counts a slow record in bars of eight.
+    static let barRunMore = 2
+    static let barRunBeats = 16
+    /// A line this little before the start of the file is the start of the
+    /// file: an intro edit is cut on its downbeat, and a fit that puts that
+    /// line a few milliseconds early must not lose the first bar for it.
+    static let cutOnTheBeat = 0.005
+
+    /// Bar one: the first bar the network hears and goes on hearing - a
+    /// downbeat on the place in the bar most downbeats share, with two more
+    /// heard within the next four bars, so one stray downbeat in a spoken
+    /// intro is not the start of the song - or the beat nearest `groove` on
+    /// that place, whichever comes first: where the kick was already found
+    /// playing earlier than the network's bars begin, it stays there. With
+    /// it comes the share of downbeats that agree on the place.
+    ///
+    /// Nil unless at least eight downbeats fall on the grid and three in
+    /// five agree - a split vote is the network hearing bars where this
+    /// grid has none, and the other analyser's downbeat is then the better
+    /// answer. One split is an answer all the same: between two places
+    /// half a bar apart, four in five on the pair. That is the network
+    /// counting a slow record in double time, a bar of its own to every
+    /// half bar of the grid's; the bars are there, and `groove` says which
+    /// of the two halves they start on.
     static func barOne(grid: TempoAnalyzer.Grid, groove: Double, downbeats: [Double])
         -> (time: Double, agreement: Double)?
     {
         let beatsPerBar = 4
         var votes = [Int](repeating: 0, count: beatsPerBar)
+        var heard: [Int] = []
         for time in downbeats {
             let k = Int(((time - grid.phase) / grid.period).rounded())
             guard abs(time - grid.time(ofBeat: k)) <= 2 * beatTolerance else { continue }
             votes[((k % beatsPerBar) + beatsPerBar) % beatsPerBar] += 1
+            heard.append(k)
         }
         let total = votes.reduce(0, +)
         guard total >= 8, total >= downbeats.count / 2 else { return nil }
-        let place = votes.indices.max { votes[$0] < votes[$1] }!
-        guard Double(votes[place]) / Double(total) >= 0.6 else { return nil }
+        var place = votes.indices.max { votes[$0] < votes[$1] }!
         let k0 = Int(((groove - grid.phase) / grid.period).rounded())
+        if Double(votes[place]) / Double(total) < 0.6 {
+            let other = (place + beatsPerBar / 2) % beatsPerBar
+            guard Double(votes[place] + votes[other]) / Double(total) >= 0.8 else { return nil }
+            if ((k0 % beatsPerBar) + beatsPerBar) % beatsPerBar == other { place = other }
+        }
+        let agreement = Double(votes[place]) / Double(total)
+        let bars = Set(heard).filter {
+            ((($0 % beatsPerBar) + beatsPerBar) % beatsPerBar) == place && grid.time(ofBeat: $0) >= -cutOnTheBeat
+        }.sorted()
+        let run = bars.first { k in bars.filter { $0 > k && $0 <= k + barRunBeats }.count >= barRunMore }
         // The candidates two beats either side are equally near; the later
         // one keeps bar one inside the file.
         var best: Int?
@@ -377,7 +484,7 @@ nonisolated enum BeatThisAnalyzer {
             best = k
             break
         }
-        let k = best ?? (k0 + 2)
-        return (grid.time(ofBeat: k), Double(votes[place]) / Double(total))
+        let k = min(best ?? (k0 + 2), run ?? .max)
+        return (max(0, grid.time(ofBeat: k)), agreement)
     }
 }

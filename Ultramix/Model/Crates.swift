@@ -239,7 +239,7 @@ nonisolated struct Crates: Codable, Sendable, Equatable {
         let version = try c.decodeIfPresent(Int.self, forKey: .formatVersion) ?? 1
         guard version <= Self.formatVersion else {
             throw DecodingError.dataCorruptedError(forKey: .formatVersion, in: c,
-                debugDescription: "Written by a newer Ultramix (format \(version))")
+                debugDescription: "Written by a newer Legacy Mix (format \(version))")
         }
         items = try c.decode([Crate].self, forKey: .crates)
     }

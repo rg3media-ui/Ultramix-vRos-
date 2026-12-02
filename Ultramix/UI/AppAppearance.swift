@@ -81,6 +81,7 @@ extension View {
 
 private struct WindowSurfaceModifier: ViewModifier {
     @AppStorage(WindowSurface.opaqueKey) private var opaque = false
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         // The full column, not just the content's own height: the
@@ -88,15 +89,20 @@ private struct WindowSurfaceModifier: ViewModifier {
         content
             .scrollContentBackground(opaque ? .hidden : .automatic)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(opaque ? Color(nsColor: .windowBackgroundColor) : .clear)
+            // In the dark the glass is tinted with the app's own ground
+            // (AppTheme), so a column is as dark as the timeline beside it.
+            .background(opaque ? AppTheme.panel : scheme == .dark ? AppTheme.panel.opacity(AppTheme.glassTint) : .clear)
     }
 }
 
 private struct BarSurfaceModifier: ViewModifier {
     @AppStorage(WindowSurface.opaqueKey) private var opaque = false
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        content.background(opaque ? AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) : AnyShapeStyle(.bar))
+        content
+            .background(opaque ? AppTheme.panel : scheme == .dark ? AppTheme.panel.opacity(AppTheme.glassTint) : .clear)
+            .background(opaque ? AnyShapeStyle(AppTheme.panel) : AnyShapeStyle(.bar))
     }
 }
 
@@ -105,7 +111,7 @@ private struct ToolbarSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .toolbarBackground(Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
+            .toolbarBackground(AppTheme.panel, for: .windowToolbar)
             .toolbarBackgroundVisibility(opaque ? .visible : .automatic, for: .windowToolbar)
     }
 }

@@ -203,16 +203,49 @@ extension MixDocument {
         return !settings.mutedStems.contains(stem) && (!anyStemSolo || settings.soloStems.contains(stem))
     }
 
-    /// A clip's stems as they play: its own, with the stems its lane's
-    /// switches silence muted on top. What the renderer, the stem
+    /// A clip's stems as they play: its own, at the level the lane's stem
+    /// knobs add to each, with the stems its lane's switches silence muted
+    /// on top. What the renderer, the stem
     /// preparation and a bounce go by - a stem muted on the lane needs the
     /// stems like one muted on the clip, and a lane silenced as a whole
     /// needs none.
     func playedParts(_ clip: Clip) -> ClipParts {
         var parts = clip.parts
-        for stem in Stem.allCases where !stemAudible(lane: clip.lane, stem) {
-            parts[stem].muted = true
+        let settings = lanes.indices.contains(clip.lane) ? lanes[clip.lane] : LaneSettings()
+        for stem in Stem.allCases {
+            let level = settings.stemGain(stem)
+            if level != 0 {
+                parts[stem].gainDB = min(max(parts[stem].gainDB + level, Clip.gainRange.lowerBound), Clip.gainRange.upperBound)
+            }
+            if !stemAudible(lane: clip.lane, stem) { parts[stem].muted = true }
         }
         return parts
+    }
+}
+
+/// A lane's stem knob: how its level in dB sits on the knob's travel and
+/// reads in its middle. 0 dB is the middle, straight up; the half below it
+/// runs down to the lowest clip gain, the half above up to the highest.
+nonisolated enum StemKnobMath {
+    /// 0…1 along the knob's arc; 0.5 at 0 dB.
+    static func fraction(dB: Double) -> Double {
+        let held = min(max(dB, Clip.gainRange.lowerBound), Clip.gainRange.upperBound)
+        return held <= 0 ? 0.5 * (1 - held / Clip.gainRange.lowerBound) : 0.5 + 0.5 * held / Clip.gainRange.upperBound
+    }
+
+    /// "0", "+3", "−12".
+    static func label(dB: Double) -> String {
+        let whole = Int(dB.rounded())
+        return whole > 0 ? "+\(whole)" : whole < 0 ? "−\(-whole)" : "0"
+    }
+
+    /// Three letters under the knob, like LPF and HPF beside it.
+    static func short(_ stem: Stem) -> String {
+        switch stem {
+        case .drums: "DRM"
+        case .bass: "BAS"
+        case .vocals: "VOC"
+        case .other: "OTH"
+        }
     }
 }

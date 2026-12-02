@@ -97,7 +97,7 @@ struct ScannerWindow: View {
             Label("Drop Songs Here", systemImage: "metronome")
         } description: {
             Text("Drag songs, folders or a selection from Music onto this window. "
-                 + "Ultramix measures the tempo and writes it into the files themselves - "
+                 + "Legacy Mix measures the tempo and writes it into the files themselves - "
                  + "nothing is copied, and nothing is added to a library.")
         } actions: {
             Button("Choose Files…") { choose() }
@@ -143,7 +143,7 @@ struct ScannerWindow: View {
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.audio, .folder]
         panel.message = "Choose songs, or folders to scan everything in them. "
-            + "Ultramix writes the measured tempo into these files and copies nothing."
+            + "Legacy Mix writes the measured tempo into these files and copies nothing."
         panel.prompt = "Scan"
         if panel.runModal() == .OK {
             scanner.add(panel.urls)

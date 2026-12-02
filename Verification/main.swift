@@ -2682,6 +2682,9 @@ section("transition moves: every style as moves, exactly as it was written") {
     // kept here as the reference.
     let fall: (Double) -> Double = { cos($0 * .pi / 2) }
     let rise: (Double) -> Double = { sin($0 * .pi / 2) }
+    // The smooth fade the filter and pan styles take the outgoing record
+    // down along: the raised cosine, −6 dB half way.
+    let smooth: (Double) -> Double = { 0.5 * (1 + cos($0 * .pi)) }
     func late(_ hold: Double) -> (Double) -> Double { { t in t <= hold ? 1 : cos((t - hold) / (1 - hold) * .pi / 2) } }
     func reference(_ style: TransitionStyle, incoming: Bool) -> [AutomationKind: (Double) -> Double] {
         switch (style, incoming) {
@@ -2689,17 +2692,17 @@ section("transition moves: every style as moves, exactly as it was written") {
         case (.crossfade, true): return [.volume: rise]
         case (.soft, false): return [.volume: { 1 - $0 }]
         case (.soft, true): return [.volume: { $0 }]
-        case (.tape, false): return [.volume: fall, .lowPass: { 1 - 0.75 * $0 }]
-        case (.air, false): return [.volume: fall, .highPass: { 0.45 * $0 }]
+        case (.tape, false): return [.volume: smooth, .lowPass: { 1 - 0.75 * $0 }]
+        case (.air, false): return [.volume: smooth, .highPass: { 0.45 * $0 }]
         case (.underwater, false): return [.volume: late(0.5), .lowPass: { 1 - 0.85 * $0 }]
         case (.underwater, true): return [.volume: { $0 * $0 }]
         case (.telephone, false):
             return [.volume: late(0.4), .highPass: { 0.6 * min($0 / 0.4, 1) }, .lowPass: { 1 - 0.6 * min($0 / 0.4, 1) }]
-        case (.stereoDrift, false): return [.volume: fall, .pan: { -0.8 * $0 }]
+        case (.stereoDrift, false): return [.volume: smooth, .pan: { -0.8 * $0 }]
         case (.stereoDrift, true): return [.volume: rise, .pan: { _ in 0 }]
         case (.stereoHandoff, false): return [.volume: late(0.75), .pan: { -$0 }]
         case (.stereoHandoff, true): return [.volume: rise, .pan: { 1 - $0 }]
-        case (.filterReveal, false): return [.volume: fall]
+        case (.filterReveal, false): return [.volume: smooth]
         case (.filterReveal, true):
             return [.volume: { sin(min($0 / 0.25, 1) * .pi / 2) }, .lowPass: { 1 - 0.85 * (1 - $0) }]
         case (.tape, true), (.air, true), (.telephone, true): return [.volume: rise]
@@ -3616,11 +3619,101 @@ section("beat this: chunks, peaks and the bar vote") {
     let moved = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25, downbeats: bars)
     check(moved.map { near($0.time, 0.75, 1e-9) && $0.agreement == 1 } == true,
           "twelve downbeats on beat two move bar one there: \(String(describing: moved))")
-    let split = (0..<12).map { 0.25 + Double($0 * 2) * 0.5 }      // every other beat: 0 and 2 tie
-    check(BeatThisAnalyzer.barOne(grid: grid, groove: 0.25, downbeats: split) == nil,
-          "a split vote is no answer")
+    let three: [Double] = (0..<12).map { (n: Int) -> Double in
+        let beat = n * 4 + n % 3                                    // places 0, 1 and 2 in turn
+        return 0.25 + Double(beat) * 0.5
+    }
+    check(BeatThisAnalyzer.barOne(grid: grid, groove: 0.25, downbeats: three) == nil,
+          "a vote split three ways is no answer")
     check(BeatThisAnalyzer.barOne(grid: grid, groove: 0.25, downbeats: Array(bars.prefix(6))) == nil,
           "and neither are six downbeats")
+
+    // A split between two places half a bar apart is the network counting
+    // in double time: the bars are there, and the groove says which half.
+    let split = (0..<12).map { 0.25 + Double($0 * 2) * 0.5 }      // every other beat: 0 and 2 tie
+    let onOne = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25, downbeats: split)
+    check(onOne.map { near($0.time, 0.25, 1e-9) && near($0.agreement, 0.5, 1e-9) } == true,
+          "downbeats on beats one and three, the groove on one: bar one is beat one: \(String(describing: onOne))")
+    let onThree = BeatThisAnalyzer.barOne(grid: grid, groove: 1.25, downbeats: split)
+    check(onThree.map { near($0.time, 1.25, 1e-9) } == true,
+          "and with the groove on three, beat three: \(String(describing: onThree))")
+
+    // Bar one is the first bar the network hears and goes on hearing, not
+    // wherever the kick happened to play six beats of eight: a groove found
+    // 80 bars in leaves bar one at the start of the song.
+    let whole = (0..<100).map { 0.25 + Double($0 * 4) * 0.5 }
+    let first = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25 + 320 * 0.5, downbeats: whole)
+    check(first.map { near($0.time, 0.25, 1e-9) } == true,
+          "a groove 80 bars in, downbeats from the start: bar one is the first of them: \(String(describing: first))")
+    // One stray downbeat in a spoken intro is not the start: the run is.
+    let stray: [Double] = [0.25] + (10..<60).map { (n: Int) -> Double in 0.25 + Double(n * 4) * 0.5 }
+    let afterIntro = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25 + 320 * 0.5, downbeats: stray)
+    check(afterIntro.map { near($0.time, 0.25 + 40 * 0.5, 1e-9) } == true,
+          "a downbeat alone, then nine silent bars: bar one is where they begin to come: \(String(describing: afterIntro))")
+    // The network counting a slow record in bars of eight still has a run.
+    let eights = (0..<40).map { 0.25 + Double($0 * 8) * 0.5 }
+    let slow = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25 + 160 * 0.5, downbeats: eights)
+    check(slow.map { near($0.time, 0.25, 1e-9) } == true,
+          "downbeats every eight beats are a run too: \(String(describing: slow))")
+    // Where the kick was found playing before the network's bars begin, it
+    // stays: the earlier of the two.
+    let late = (20..<60).map { 0.25 + Double($0 * 4) * 0.5 }
+    let kept = BeatThisAnalyzer.barOne(grid: grid, groove: 0.25 + 8 * 0.5, downbeats: late)
+    check(kept.map { near($0.time, 0.25 + 8 * 0.5, 1e-9) } == true,
+          "a groove before the first downbeat keeps bar one: \(String(describing: kept))")
+    // An intro edit cut on its downbeat, the line fitted 4 ms before the
+    // file: bar one is the start of the file, not the second bar.
+    let early = TempoAnalyzer.Grid(period: 0.5, phase: 0.496)
+    let fromTheCut: [Double] = (0..<40).map { (n: Int) -> Double in 0.02 + Double(n * 4) * 0.5 }
+    let cut = BeatThisAnalyzer.barOne(grid: early, groove: 30, downbeats: fromTheCut)
+    check(cut.map { $0.time == 0 } == true, "a line 4 ms before the file is the start of the file: \(String(describing: cut))")
+    let earlier = TempoAnalyzer.Grid(period: 0.5, phase: 0.48)
+    let second = BeatThisAnalyzer.barOne(grid: earlier, groove: 30, downbeats: fromTheCut)
+    check(second.map { near($0.time, 0.48 + 3 * 0.5, 1e-9) } == true,
+          "20 ms before it is not: the next bar is bar one: \(String(describing: second))")
+}
+
+section("beat this: the network says which half of the beat is the beat") {
+    typealias T = TempoAnalyzer
+    // A kick on the one and on the "and" of two, bar after bar: as many
+    // kicks between the beats as on them. The kick fit took the off-beat.
+    let period = 0.5
+    var kicks: [T.Event] = []
+    for bar in 0..<40 {
+        let start = Double(bar) * 4 * period
+        kicks.append(T.Event(time: start + 0.003, weight: 1))                     // the one
+        kicks.append(T.Event(time: start + 1.5 * period + 0.003, weight: 1))      // the "and" of two
+    }
+    // 41 between the beats (an extra one in the intro), 40 on them.
+    kicks.append(T.Event(time: 160 * period + 1.5 * period + 0.003, weight: 1))
+    let offBeat = T.Grid(period: period, phase: 0.253)
+    let beats = (0..<160).map { Double($0) * period + 0.012 }     // the network: on the beat, a frame late
+    let moved = BeatThisAnalyzer.onNetworkBeats(offBeat, beats: beats, kicks: kicks)
+    check(moved.map { near($0.phase, 0.003, 1e-6) && $0.period == period && $0.matched == 40 } == true,
+          "lines on the off-beat, the network on the beat, kicks on both: the lines go to the beat's kicks: \(String(describing: moved))")
+
+    // A mechanical record: every kick on the lines, the network hearing the
+    // hats between them. No kick bears it out, and the lines stay.
+    let four = (0..<160).map { T.Event(time: Double($0) * period + 0.003, weight: 1) }
+    let onBeat = T.Grid(period: period, phase: 0.003)
+    check(BeatThisAnalyzer.onNetworkBeats(onBeat, beats: beats.map { $0 + period / 2 }, kicks: four) == nil,
+          "the network on the hats, no kick there: the lines stay on the kicks")
+    // The two agreeing to within a frame: nothing to move.
+    check(BeatThisAnalyzer.onNetworkBeats(onBeat, beats: beats, kicks: four) == nil,
+          "the network a frame from the lines agrees with them")
+    // A network counting in double time has a beat on the lines and one
+    // between: it says nothing about which is the beat.
+    let double = (0..<320).map { Double($0) * period / 2 + 0.262 }
+    check(BeatThisAnalyzer.onNetworkBeats(onBeat, beats: double, kicks: kicks + four) == nil,
+          "a network on both halves of the beat moves nothing")
+    // A network that wanders - on the beat for half its beats, somewhere
+    // else for the rest - does not hold its place well enough to be believed.
+    let strays: [Double] = [0, 0, 0.118, 0.368]
+    let wandering: [Double] = beats.enumerated().map { (item: (offset: Int, element: Double)) -> Double in
+        item.element + strays[item.offset % 4]
+    }
+    check(BeatThisAnalyzer.onNetworkBeats(offBeat, beats: wandering, kicks: kicks) == nil,
+          "nor does one that is on the beat only half the time")
 }
 
 section("beat this: the network on the synthetic tracks") {
@@ -3674,6 +3767,311 @@ section("beat this: which analyser a track keeps") {
     check(!beatThis.isOutdated, "a Beat This! analysis is measured against Beat This!'s version, not the other's")
     check(TrackAnalysis(bpm: 124, firstBeatSeconds: 0.5, confidence: 0.8, version: 0, algorithm: .beatThis).isOutdated,
           "an older Beat This! version is analysed again")
+}
+
+section("auto mix: a mix changes tempo inside itself") {
+    // 120 into 126. Left to the tempo map, the tempo crept from the first
+    // record's point to the second's through the whole of the first; now
+    // the first keeps 120 until the mix begins and the mix arrives at 126
+    // as it ends.
+    let a = UUID(), b = UUID()
+    let slow = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)      // 240 beats
+    let fast = SourceGrid(bpm: 126, firstBeatSeconds: 0, durationSeconds: 120)      // 252 beats
+    let lookup: GridLookup = { $0 == a ? slow : fast }
+    var base = MixDocument()
+    _ = try! base.addClip(trackID: a, grid: slow, lane: 0, startBeat: 0, grids: lookup)
+    let alone = base
+    let second = try! base.addClip(trackID: b, grid: fast, lane: 1, startBeat: 208, grids: lookup)
+    func incoming(_ mix: MixDocument) -> Clip { mix.clips.first { $0.id == second }! }
+
+    var plain = base
+    plain.remix([second], from: alone, style: .air, grids: lookup)
+    check(incoming(plain).tempoAnchorBeat == 208 && incoming(plain).rampStartBeat == nil
+          && plain.tempoMap(lookup).bpm(atBeat: 104) == 123,
+          "as it was: the point where the record begins, and 123 half-way through the first song")
+
+    var mix = base
+    mix.remix([second], from: alone, style: .air, tempoInMix: true, grids: lookup)
+    check(incoming(mix).tempoAnchorBeat == 240 && incoming(mix).rampStartBeat == 208,
+          "the incoming record's point on the end of the mix, its ramp from the start: \(incoming(mix).tempoAnchorBeat), \(String(describing: incoming(mix).rampStartBeat))")
+    let map = mix.tempoMap(lookup)
+    check(map.bpm(atBeat: 100) == 120 && map.bpm(atBeat: 207) == 120, "the first song at its own 120 right up to the mix")
+    check(map.bpm(atBeat: 224) == 123, "half-way through the mix, half-way there: \(map.bpm(atBeat: 224))")
+    check(map.bpm(atBeat: 240) == 126 && map.bpm(atBeat: 400) == 126, "and the second song at its own 126 from the end of the mix on")
+
+    // A mix over the last 16 beats changes tempo over those 16.
+    var short = base
+    short.remix([second], from: alone, style: .air, maxBeats: 16, tempoInMix: true, grids: lookup)
+    check(incoming(short).tempoAnchorBeat == 240 && incoming(short).rampStartBeat == 224, "a 16-beat mix ramps over its 16 beats")
+
+    // The record dragged clear of the other: no mix, and its tempo point
+    // goes back to where it begins.
+    var apart = mix
+    try! apart.moveClips([second], dragging: second, anchorBeat: 320, lane: 1, grids: lookup)
+    apart.remix([second], from: mix, style: .air, tempoInMix: true, grids: lookup)
+    check(apart.placedMarks(lookup).isEmpty && incoming(apart).tempoAnchorBeat == 320 && incoming(apart).rampStartBeat == nil,
+          "moved clear: the point back on the record's start, no ramp start: \(incoming(apart).tempoAnchorBeat), \(String(describing: incoming(apart).rampStartBeat))")
+    // A ramp start moved by hand since is somebody's own, and stays.
+    var own = mix
+    own.clips[own.clips.firstIndex { $0.id == second }!].rampStartBeat = 216
+    let owned = own
+    try! own.moveClips([second], dragging: second, anchorBeat: 320, lane: 1, grids: lookup)
+    own.remix([second], from: owned, style: .air, tempoInMix: true, grids: lookup)
+    check(incoming(own).tempoAnchorBeat == 352 && incoming(own).rampStartBeat == 328,
+          "one set by hand moves with its record and is not reset: \(incoming(own).tempoAnchorBeat), \(String(describing: incoming(own).rampStartBeat))")
+}
+
+section("smart mix: each pair planned - how long, in which style") {
+    let house = TransitionStyle.vocalsDrumsOut
+    let c = MusicalKey(tonic: 0, minor: false), am = MusicalKey(tonic: 9, minor: true), fSharp = MusicalKey(tonic: 6, minor: false)
+    func plan(_ out: Double, _ into: Double, _ outKey: MusicalKey? = nil, _ inKey: MusicalKey? = nil,
+              intro: Int = 32, outro: Int = 64) -> SmartMix.Plan {
+        SmartMix.plan(house: house, outBPM: out, inBPM: into, outKey: outKey, inKey: inKey, intro: intro, outro: outro)
+    }
+    check(plan(125, 126) == SmartMix.Plan(style: house, beats: 32, reason: .chosen),
+          "near in tempo, keys unknown: the chosen style, as long as the shorter of intro and outro: \(plan(125, 126))")
+    check(plan(125, 126, intro: 0, outro: 0).beats == 16, "no intro and no outro to go by: 16 beats")
+    check(plan(100, 110) == SmartMix.Plan(style: .tape, beats: 8, reason: .tempoJump), "10 % apart: a quick Tape Fade over 8 beats")
+    check(plan(100, 107).reason == .chosen && plan(107, 100).reason == .chosen, "7 % either way is still blended")
+    check(plan(125, 126, c, fSharp) == SmartMix.Plan(style: .air, beats: 16, reason: .keyClash),
+          "C into F sharp: a short Air Fade, the bass out: \(plan(125, 126, c, fSharp))")
+    check(plan(125, 126, c, fSharp, intro: 8, outro: 8).beats == 8, "never longer than the two songs allow")
+    check(plan(125, 126, c, am).reason == .chosen && plan(125, 126, c, nil).reason == .chosen,
+          "a relative key sits, and a key not known holds nothing back")
+    check(plan(100, 110, c, fSharp).reason == .tempoJump, "a tempo jump comes before a key clash")
+
+    // The order of a drop: a climb, and of the songs near in tempo the one
+    // whose key sits with the song before.
+    let ids = (0..<4).map { _ in UUID() }
+    let climb = SmartMix.arranged([SmartMix.Entry(id: ids[0], bpm: 128), SmartMix.Entry(id: ids[1], bpm: 100),
+                                   SmartMix.Entry(id: ids[2], bpm: 124), SmartMix.Entry(id: ids[3], bpm: 101)])
+    check(climb == [ids[1], ids[3], ids[2], ids[0]], "128, 100, 124, 101 dropped: played 100, 101, 124, 128")
+    let g = MusicalKey(tonic: 7, minor: false)
+    let keyed = SmartMix.arranged([SmartMix.Entry(id: ids[0], bpm: 125, key: fSharp), SmartMix.Entry(id: ids[1], bpm: 126, key: am),
+                                   SmartMix.Entry(id: ids[2], bpm: 124, key: g)],
+                                  after: MixMatch.Reference(bpm: 124, key: c))
+    check(keyed == [ids[2], ids[0], ids[1]], "after a song in C at 124: the one in G at 124 first, then up through the tempos")
+    let down = SmartMix.arranged([SmartMix.Entry(id: ids[0], bpm: 120), SmartMix.Entry(id: ids[1], bpm: 127)],
+                                 after: MixMatch.Reference(bpm: 126, key: nil))
+    check(down == [ids[1], ids[0]], "after 126: up to 127 before down to 120")
+    let twins = SmartMix.arranged([SmartMix.Entry(id: ids[0], bpm: 120), SmartMix.Entry(id: ids[1], bpm: 120)])
+    check(twins == [ids[0], ids[1]], "two of one tempo keep the order they came in")
+    check(SmartMix.arranged([]).isEmpty, "nothing dropped, nothing ordered")
+}
+
+section("smart mix: a track added with its mix planned") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)       // 240 beats
+    var incomingGrid = grid
+    let lookup: GridLookup = { $0 == a ? grid : incomingGrid }
+    // The outgoing song's outro runs from 192 to 224, the rest is the tail
+    // of a fade; the incoming one has a 32-beat intro.
+    let structures: StructureLookup = { $0 == a ? TrackStructure(introBeats: 0, outroStartBeat: 192, outroEndBeat: 224)
+                                                : TrackStructure(introBeats: 32) }
+    let noKeys: KeyLookup = { _ in nil }
+    var empty = MixDocument(laneCount: 4)
+    let lead = try! empty.addClipPlanned(trackID: a, grid: grid, house: .air, structures: structures, keys: noKeys, grids: lookup)
+    check(lead.plan == nil && empty.clips.count == 1, "the first track of a mix has nothing to mix out of")
+    func planned(_ mix: MixDocument) -> (mix: MixDocument, id: UUID, plan: SmartMix.Plan?) {
+        var copy = mix
+        let added = try! copy.addClipPlanned(trackID: b, grid: incomingGrid, house: .air, structures: structures,
+                                             keys: noKeys, grids: lookup)
+        return (copy, added.id, added.plan)
+    }
+    func shape(_ mix: MixDocument, _ id: UUID) -> ClipGeometry { mix.geometry(mix.clips.first { $0.id == id }!, lookup)! }
+
+    let one = planned(empty)
+    check(one.plan == SmartMix.Plan(style: .air, beats: 32, reason: .chosen), "intro 32, outro 32: 32 beats in the chosen style: \(String(describing: one.plan))")
+    check(shape(one.mix, lead.id).end == 224, "the outgoing clip ends where its outro does - the fade's tail is trimmed off: \(shape(one.mix, lead.id).end)")
+    let marks = one.mix.placedMarks(lookup)
+    check(marks.count == 1 && marks[0].start == 192 && marks[0].end == 224 && marks[0].style == .air, "the mix over the outro, 192 to 224: \(marks)")
+    let second = one.mix.clips.first { $0.id == one.id }!
+    check(shape(one.mix, one.id).start == 192 && second.lane == 1, "the incoming song starts with the mix, on the next lane")
+    check(second.tempoAnchorBeat == 224 && second.rampStartBeat == 192, "and the tempo changes inside the mix")
+
+    // Eight seconds of talking before bar one: not on the grid, trimmed off.
+    incomingGrid = SourceGrid(bpm: 120, firstBeatSeconds: 8, durationSeconds: 120)   // 16 beats before bar one
+    let spoken = planned(empty)
+    check(spoken.mix.clips.first { $0.id == spoken.id }!.trimStart == 16 && shape(spoken.mix, spoken.id).start == 192,
+          "16 beats before bar one are trimmed away: the song starts on its bar one, with the mix")
+    // A pickup of two beats is music, and stays.
+    incomingGrid = SourceGrid(bpm: 120, firstBeatSeconds: 1, durationSeconds: 120)
+    let pickup = planned(empty)
+    check(pickup.mix.clips.first { $0.id == pickup.id }!.trimStart == 0 && shape(pickup.mix, pickup.id).start == 194,
+          "a two-beat pickup is kept, the song a bar line later: \(shape(pickup.mix, pickup.id).start)")
+    // Forty seconds before bar one is more likely a misread bar one.
+    incomingGrid = SourceGrid(bpm: 120, firstBeatSeconds: 40, durationSeconds: 120)
+    let preamble = planned(empty)
+    check(preamble.mix.clips.first { $0.id == preamble.id }!.trimStart == 0, "80 beats before bar one: the song is left whole")
+    // 120 into 140: a quick one.
+    incomingGrid = SourceGrid(bpm: 140, firstBeatSeconds: 0, durationSeconds: 120)
+    let jump = planned(empty)
+    let quick = jump.mix.placedMarks(lookup)
+    check(jump.plan?.reason == .tempoJump && quick.count == 1 && quick[0].start == 216 && quick[0].end == 224 && quick[0].style == .tape,
+          "into a song at 140: a Tape Fade over the last 8 beats: \(quick)")
+}
+
+section("smart mix: a song put somewhere else in the order") {
+    let ids = (0..<4).map { _ in UUID() }
+    let rider = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)       // 240 beats
+    let short = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 20)       // 40 beats
+    let lookup: GridLookup = { $0 == rider ? short : grid }
+    var mix = MixDocument()
+    var clips: [UUID] = []
+    for (n, track) in ids.enumerated() {
+        let before = mix
+        let id = try! mix.addClip(trackID: track, grid: grid, lane: n % 2, startBeat: Double(n * 208), grids: lookup)
+        mix.remix([id], from: before, style: n == 3 ? .tape : .air, grids: lookup)
+        clips.append(id)
+    }
+    // Something laid over the first song, on the other lane.
+    let over = try! mix.addClip(trackID: rider, grid: short, lane: 1, startBeat: 40, grids: lookup)
+    func start(_ document: MixDocument, _ id: UUID) -> Double { document.geometry(document.clips.first { $0.id == id }!, lookup)!.start }
+    func lane(_ document: MixDocument, _ id: UUID) -> Int { document.clips.first { $0.id == id }!.lane }
+    check(mix.songOrder(lookup) == clips, "four songs in the order they start; what lies over one is not a song")
+    check(mix.placedMarks(lookup).map(\.start) == [208, 416, 624], "mixed at 208, 416 and 624")
+
+    // The first song to the end: the three after it close up as they are,
+    // each mix with them, and one new mix is written.
+    var last = mix
+    try! last.reorder(clips[0], toIndex: 4, style: .soft, beats: 32, grids: lookup)
+    check(last.songOrder(lookup) == [clips[1], clips[2], clips[3], clips[0]], "the first song is now the last")
+    check(start(last, clips[1]) == 0 && start(last, clips[2]) == 208 && start(last, clips[3]) == 416 && start(last, clips[0]) == 624,
+          "the others close up by its 208 beats, and it comes in 32 beats before the end: \(clips.map { start(last, $0) })")
+    let marks = last.placedMarks(lookup).sorted { $0.start < $1.start }
+    check(marks.map(\.start) == [208, 416, 624] && marks.map(\.style) == [.air, .tape, .soft],
+          "two mixes kept as they were - Air, Tape - and the new one in the style asked for: \(marks.map { "\($0.start) \($0.title)" })")
+    check(start(last, over) == 664 && lane(last, over) == 1, "what lay over the song went with it: \(start(last, over))")
+    let moved = last.clips.first { $0.id == clips[0] }!
+    check(moved.tempoAnchorBeat == 656 && moved.rampStartBeat == 624, "the new mix changes tempo inside itself")
+    let firstNow = last.clips.first { $0.id == clips[1] }!
+    check(firstNow.automation.volume.allSatisfy { $0.beat >= 207.9 }, "the song now first has lost its old fade-in: nothing mixes into it")
+
+    // The last song between the first two: both its mixes are new, and so
+    // is the one between the two it left.
+    var between = mix
+    try! between.reorder(clips[3], toIndex: 1, style: .soft, beats: 32, grids: lookup)
+    check(between.songOrder(lookup) == [clips[0], clips[3], clips[1], clips[2]], "the last song is now second")
+    check(start(between, clips[3]) == 208 && start(between, clips[1]) == 416 && start(between, clips[2]) == 624,
+          "each 32 beats before the end of the one before, or as far from it as it was: \(clips.map { start(between, $0) })")
+    let rewritten = between.placedMarks(lookup).sorted { $0.start < $1.start }
+    check(rewritten.map(\.start) == [208, 416, 624] && rewritten.map(\.style) == [.soft, .soft, .air],
+          "two new mixes and the kept one: \(rewritten.map { "\($0.start) \($0.title)" })")
+    check(Set([lane(between, clips[0]), lane(between, clips[3])]).count == 2 && Set([lane(between, clips[3]), lane(between, clips[1])]).count == 2
+          && Set([lane(between, clips[1]), lane(between, clips[2])]).count == 2, "neighbours are on different lanes")
+
+    // Where it already is, nothing happens; a locked song among those that
+    // would move refuses the whole of it.
+    var same = mix
+    try! same.reorder(clips[1], toIndex: 1, style: .soft, grids: lookup)
+    try! same.reorder(clips[1], toIndex: 2, style: .soft, grids: lookup)
+    check(same == mix, "before itself or before the next one: where it is")
+    var locked = mix
+    locked.clips[locked.clips.firstIndex { $0.id == clips[2] }!].locked = true
+    let held = locked
+    check((try? locked.reorder(clips[0], toIndex: 4, style: .soft, grids: lookup)) == nil && locked == held,
+          "a locked song would have to move: refused, nothing changed")
+}
+
+section("grid: a song's clips stay where they were put when its bar one is read again") {
+    // Bar one read at 0:40, then - a better analysis - at the start of the
+    // file: 80 beats earlier at 120. The clip must not slide 80 beats later.
+    let track = UUID(), other = UUID()
+    let old = SourceGrid(bpm: 120, firstBeatSeconds: 40, durationSeconds: 120)
+    let new = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    var mix = MixDocument()
+    mix.clips = [Clip(trackID: track, lane: 0, anchorBeat: 100), Clip(trackID: other, lane: 1, anchorBeat: 300)]
+    mix.clips[0].automation.setNodes(.volume, [AutomationNode(beat: 10, value: -6), AutomationNode(beat: 20, value: 0)])
+    mix.clips[0].automation.transitions = [TransitionMark(start: 10, end: 20, style: .air)]
+    mix.clips[0].parts[.vocals].automation.setNodes(.volume, [AutomationNode(beat: 12, value: -3)])
+    let was = ClipGeometry(clip: mix.clips[0], grid: old)
+    check(MixDocument.barsMoved(from: GridStamp(old), to: new) == -80, "40 s at 120 is 80 beats: \(MixDocument.barsMoved(from: GridStamp(old), to: new))")
+
+    var kept = mix
+    check(kept.rebase(track: track, from: GridStamp(old), to: new), "the song's clip is rebased")
+    let now = ClipGeometry(clip: kept.clips[0], grid: new)
+    check(kept.clips[0].anchorBeat == 20 && now.start == was.start && now.end == was.end,
+          "its anchor follows bar one, and it plays from \(now.start) to \(now.end) as it did (\(was.start) to \(was.end))")
+    check(kept.clips[0].automation.volume.map(\.beat) == [90, 100] && kept.clips[0].automation.transitions[0].start == 90
+          && kept.clips[0].parts[.vocals].automation.volume[0].beat == 92,
+          "its points and its mix's bar are at the same place on the timeline: 110 and 120, as before")
+    check(kept.clips[0].tempoAnchorBeat == mix.clips[0].tempoAnchorBeat && kept.clips[1] == mix.clips[1],
+          "the tempo point is a place in the mix and stays; other songs' clips are not touched")
+
+    // What is less than half a bar is the correction itself, and is heard.
+    var nudged = mix
+    let beat = SourceGrid(bpm: 120, firstBeatSeconds: 40.5, durationSeconds: 120)          // one beat later
+    check(!nudged.rebase(track: track, from: GridStamp(old), to: beat) && nudged == mix,
+          "bar one moved a beat - the one was really the two: the song moves under the clip, as it always did")
+    // 30.5 beats: eight bars for the anchor, a beat and a half of correction.
+    let both = SourceGrid(bpm: 120, firstBeatSeconds: 40 - 15.25, durationSeconds: 120)
+    check(MixDocument.barsMoved(from: GridStamp(old), to: both) == -32, "30.5 beats earlier: the anchor follows by eight bars")
+    // A tempo read differently is another matter, left alone.
+    let faster = SourceGrid(bpm: 121, firstBeatSeconds: 0, durationSeconds: 120)
+    check(MixDocument.barsMoved(from: GridStamp(old), to: faster) == 0, "with the tempo changed too nothing is rebased")
+
+    // A saved mix carries the stamp beside the song's path, and one saved
+    // before there were stamps reads without.
+    let reference = TrackReference(id: track, path: "Audio/a.mp3", grid: GridStamp(old))
+    let data = try! JSONEncoder().encode(reference)
+    check((try? JSONDecoder().decode(TrackReference.self, from: data)) == reference, "a reference with its stamp round-trips")
+    let bare = try? JSONDecoder().decode(TrackReference.self, from: #"{"id":"\#(track.uuidString)","path":"Audio/a.mp3"}"#.data(using: .utf8)!)
+    check(bare?.grid == nil && bare?.path == "Audio/a.mp3", "an older mix's reference has none")
+}
+
+section("tempo: the start of the mix has a point of its own") {
+    // A track placed with its bar one sixteen beats in: its tempo point is
+    // there, and the lane's start was a line with nothing to take hold of.
+    let lookup: GridLookup = { _ in testGrid }      // 120 BPM
+    var doc = MixDocument(projectBPM: 120)
+    check(!doc.hasOpeningPoint && doc.firstTempoClip() == nil && doc.opensFlat(lookup),
+          "an empty mix has no opening point to drag, and opens flat")
+    doc.clips = [Clip(trackID: UUID(), lane: 0, anchorBeat: 16), Clip(trackID: UUID(), lane: 1, anchorBeat: 200)]
+    check(doc.hasOpeningPoint, "tempo points at beats 16 and 200: the start has its own")
+    check(doc.firstTempoClip() == 0 && doc.firstPointBPM(lookup) == 120, "the first point is the clip's at 16, at its track's 120")
+    check(doc.opensFlat(lookup), "start and first point both at 120: flat")
+
+    // Dragged with the opening flat, the first point comes along: the first
+    // song at 130, no ramp between the start and it.
+    var carried = doc
+    carried.setOpeningBPM(130, carrying: carried.opensFlat(lookup), grids: lookup)
+    check(carried.projectBPM == 130 && carried.clips[0].targetBPM == 130 && carried.clips[1].targetBPM == nil,
+          "130 at the start carries the first point, and only the first: \(carried.clips.map(\.targetBPM))")
+    let flat = carried.clipTempoMap(lookup)
+    check(flat.bpm(atBeat: 0) == 130 && flat.bpm(atBeat: 8) == 130 && flat.bpm(atBeat: 16) == 130,
+          "and the mix plays 130 from its first beat to that point")
+    check(carried.opensFlat(lookup), "still flat, so the next drag carries too")
+    carried.setOpeningBPM(120, carrying: true, grids: lookup)
+    check(carried.clips[0].targetBPM == nil, "back on the track's own tempo the point is its own again, not pinned to 120")
+
+    // Not flat - the first point was given a tempo of its own - the start
+    // moves alone: a ramp somebody made is not undone by touching one end.
+    var ramped = doc
+    ramped.setTargetBPM(ramped.clips[0].id, 126)
+    check(!ramped.opensFlat(lookup), "the first point at 126 over a start at 120 is a ramp")
+    ramped.setOpeningBPM(110, carrying: ramped.opensFlat(lookup), grids: lookup)
+    check(ramped.projectBPM == 110 && ramped.clips[0].targetBPM == 126, "the start goes to 110, the point stays at 126")
+    let slope = ramped.clipTempoMap(lookup)
+    check(slope.bpm(atBeat: 0) == 110 && near(slope.bpm(atBeat: 8), 118, 1e-9) && slope.bpm(atBeat: 16) == 126,
+          "and the tempo climbs between them: \(slope.bpm(atBeat: 8)) at beat 8")
+
+    // Held to what a tempo may be, like every other tempo.
+    ramped.setOpeningBPM(900, grids: lookup)
+    check(ramped.projectBPM == TempoMap.bpmRange.upperBound, "900 is held to the top of the range")
+    ramped.setOpeningBPM(.nan, grids: lookup)
+    check(ramped.projectBPM == TempoMap.bpmRange.upperBound, "and not-a-number changes nothing")
+
+    // A clip whose tempo point is on beat 0 is the opening tempo itself.
+    var atStart = doc
+    atStart.clips[0].tempoAnchorBeat = 0
+    check(!atStart.hasOpeningPoint, "a tempo point on beat 0: the start needs none of its own")
+    atStart.setOpeningBPM(130, carrying: true, grids: lookup)
+    check(atStart.clips[0].targetBPM == nil, "and nothing is carried onto it")
+    // Of two points on one beat the later clip's is the one heard.
+    var tied = doc
+    tied.clips[1].tempoAnchorBeat = 16
+    check(tied.firstTempoClip() == 1, "two points on beat 16: the later clip's is the first point")
 }
 
 // MARK: - Live
@@ -6794,6 +7192,26 @@ section("auto mix: a length cap mixes over the last beats, the record silent unt
     check(mix.clips.first { $0.id == second }!.automation.volume.filter { $0.value == Automation.silenceDB }.count <= 3,
           "no old silences pile up: \(mix.clips.first { $0.id == second }!.automation.volume)")
 
+    // A style with no fade of its own (Vocals + Drums Out): the record that
+    // waited comes in at its level where the mix begins, and stays there.
+    var cut = MixDocument()
+    _ = try! cut.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let cutAlone = cut
+    let late = try! cut.addClip(trackID: b, grid: grid, lane: 1, startBeat: 64, grids: grids)
+    cut.remix([late], from: cutAlone, style: .vocalsDrumsOut, maxBeats: 32, grids: grids)
+    func held(_ mix: MixDocument) -> ClipAutomation { mix.clips.first { $0.id == late }!.automation }
+    let stepped = AutomationCurve(kind: .volume, automation: held(cut))
+    check(cut.placedMarks(grids).map(\.start) == [208] && stepped.value(at: 0) == Automation.silenceDB
+          && stepped.value(at: 143.9) == Automation.silenceDB, "no fade: silent until the last 32 beats all the same")
+    check(stepped.value(at: 144.1) == -4 && stepped.value(at: 176) == -4 && stepped.value(at: 239) == -4,
+          "and then in at its level, to the end of the record: \(held(cut).volume)")
+    check(held(cut).volume.map(\.beat) == [0, 144, 144] && held(cut).volume.map(\.value) == [Automation.silenceDB, Automation.silenceDB, -4],
+          "three points: silent, silent, the step up")
+    let cutPlaced = cut
+    try! cut.moveClips([late], dragging: late, anchorBeat: 256, lane: 1, grids: grids)
+    cut.remix([late], from: cutPlaced, style: .vocalsDrumsOut, maxBeats: 32, grids: grids)
+    check(held(cut).volume.isEmpty && cut.placedMarks(grids).isEmpty, "moved clear: the silence and the step go with the bar: \(held(cut).volume)")
+
     // Uncapped is the whole overlap, as before.
     var whole = MixDocument()
     _ = try! whole.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
@@ -6941,11 +7359,25 @@ section("lane geometry: lanes sized by hand, stem rows bigger or smaller") {
           && near(large.clip + 4 * large.stem, 300, 1e-9), "larger stem rows, still adding up to the lane")
 }
 
-section("transitions: a point every four beats, the shape's turns kept") {
+section("transitions: five points at most, the shape's turns kept") {
     let rise: (Double) -> Double = { $0 }
-    check(MixDocument.crossfadeTimes(length: 32, rise).count == 9, "32 beats: every 4")
+    check(MixDocument.crossfadeTimes(length: 32, rise) == [0, 0.25, 0.5, 0.75, 1], "32 beats: a point every 8")
     check(MixDocument.crossfadeTimes(length: 8, rise).count == 3, "8 beats: the ends and the middle")
-    check(MixDocument.crossfadeTimes(length: 200, rise).count == 17, "never more than 17")
+    check(MixDocument.crossfadeTimes(length: 16, rise).count == 3 && MixDocument.crossfadeTimes(length: 24, rise).count == 4,
+          "16 and 24 beats: two segments, three")
+    check(MixDocument.crossfadeTimes(length: 64, rise).count == 5 && MixDocument.crossfadeTimes(length: 200, rise).count == 5,
+          "never more than five")
+    // One sweep needs no point of its own between those: the segments are
+    // bent through it.
+    check(MixDocument.crossfadeTimes(length: 64) { cos($0 * .pi / 2) }.count == 5
+          && MixDocument.crossfadeTimes(length: 64) { 0.5 * (1 + cos($0 * .pi)) }.count == 5, "a curve in one sweep keeps to them")
+    // In two segments a smooth fall's second half runs from −6 dB to
+    // silence: the bent segment is 0.03 of the level off at seven eighths,
+    // so it gets a point there.
+    check(MixDocument.crossfadeTimes(length: 16) { 0.5 * (1 + cos($0 * .pi)) } == [0, 0.5, 0.875, 1],
+          "a short smooth fade gets one more where it falls fastest")
+    let tail = MixDocument.crossfadeTimes(length: 16) { t in t <= 0.875 ? 1 : 0.5 * (1 + cos((t - 0.875) / 0.125 * .pi)) }
+    check(tail.contains(0.875), "a tail keeps the beat it starts on: \(tail)")
     let late = MixDocument.crossfadeTimes(length: 8) { t in t <= 0.75 ? 1 : cos((t - 0.75) / 0.25 * .pi / 2) }
     check(late.contains(0.75), "a late fade keeps its knee: \(late)")
     let quick = MixDocument.crossfadeTimes(length: 8) { t in sin(min(t / 0.25, 1) * .pi / 2) }
@@ -6959,6 +7391,312 @@ section("transitions: a point every four beats, the shape's turns kept") {
     _ = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)
     try! mix.autoCrossfade(nil, style: .crossfade, grids: grids)
     check(mix.clips[0].automation.volume.count <= 12, "a 32-beat crossfade is a handful of points: \(mix.clips[0].automation.volume.count)")
+}
+
+section("fades: the smooth fall, and a tail in place of a hard cut") {
+    // cos²: half the level half way, and no cliff at the end.
+    let smooth = VolumeMove.smooth, tail = VolumeMove.tail
+    check(smooth.value(0, incoming: false) == 1 && near(smooth.value(0.5, incoming: false)!, 0.5, 1e-12)
+          && near(smooth.value(0.25, incoming: false)!, 0.8535533905932737, 1e-12) && smooth.value(1, incoming: false)! < 1e-12,
+          "the smooth fall: 1, 0.854, 0.5, 0")
+    check(smooth.value(0, incoming: true)! < 1e-12 && near(smooth.value(0.5, incoming: true)!, 0.5, 1e-12)
+          && near(smooth.value(1, incoming: true)!, 1, 1e-12), "and the same rising")
+    check(tail.value(0.5, incoming: false) == 1 && tail.value(0.875, incoming: false) == 1
+          && near(tail.value(0.9375, incoming: false)!, 0.5, 1e-12) && tail.value(1, incoming: false)! < 1e-12,
+          "the tail: full to seven eighths, half way down at 15/16, out at the end")
+    check(tail.value(0, incoming: true)! < 1e-12 && near(tail.value(0.0625, incoming: true)!, 0.5, 1e-12)
+          && tail.value(0.125, incoming: true) == 1 && tail.value(0.6, incoming: true) == 1, "mirrored coming in")
+    check(TransitionStyle.air.moves.outgoing.volume == .smooth && TransitionStyle.tape.moves.outgoing.volume == .smooth
+          && TransitionStyle.crossfade.moves.outgoing.volume == .equalPower && TransitionStyle.air.moves.incoming.volume == .equalPower,
+          "the filter styles fade out smoothly; the crossfade stays equal-power")
+
+    // Air Fade over 64 beats (176…240), the clip at −4 dB: five points and
+    // the two guards, and the level the curve has between them.
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    _ = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 176, grids: grids)
+    try! mix.autoCrossfade(nil, style: .air, grids: grids)
+    let out = mix.clips.first { $0.id == first }!.automation
+    let level = AutomationCurve(kind: .volume, automation: out)
+    check(out.volume.count == 7 && out.volume.map(\.beat).filter { $0 >= 176 && $0 <= 240 } == [176, 192, 208, 224, 240],
+          "five points, every 16 beats: \(out.volume.map(\.beat))")
+    check(near(level.value(at: 192), -5.37539, 0.001) && near(level.value(at: 208), -10.0206, 0.001)
+          && near(level.value(at: 224), -20.6865, 0.001) && level.value(at: 240) == Automation.silenceDB,
+          "−1.4, −6 and −16.7 dB under its level at the quarters: \(level.value(at: 192)), \(level.value(at: 208)), \(level.value(at: 224))")
+    check(near(level.value(at: 200), -7.20614, 0.01) && near(level.value(at: 232), -32.3906, 0.01),
+          "and on the curve between the points: \(level.value(at: 200)), \(level.value(at: 232))")
+
+    // Soft Ending: Vocals + Drums Out fades its last eighth instead of cutting.
+    defer { UserDefaults.standard.removeObject(forKey: AutoMix.softEndingKey) }
+    AutoMix.softEnding = false
+    check(TransitionStyle.vocalsDrumsOut.moves.outgoing.volume == .none && TransitionStyle.vocalsOut.moves.outgoing.volume == .none,
+          "off: the hard cut, as it was")
+    AutoMix.softEnding = true
+    check(TransitionStyle.vocalsDrumsOut.moves.outgoing.volume == .tail && TransitionStyle.vocalsOut.moves.outgoing.volume == .tail
+          && TransitionStyle.vocalsDrumsOut.moves.incoming.volume == .none, "on: the tail, on the outgoing side only")
+    var soft = MixDocument()
+    let s1 = try! soft.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let softAlone = soft
+    let s2 = try! soft.addClip(trackID: b, grid: grid, lane: 1, startBeat: 176, grids: grids)
+    soft.remix([s2], from: softAlone, style: .vocalsDrumsOut, grids: grids)
+    let ending = AutomationCurve(kind: .volume, automation: soft.clips.first { $0.id == s1 }!.automation)
+    check(ending.value(at: 200) == -4 && ending.value(at: 232) == -4 && near(ending.value(at: 236), -10.0206, 0.001)
+          && ending.value(at: 240) == Automation.silenceDB, "full to beat 232, −6 dB at 236, out at 240")
+    check(soft.clips.first { $0.id == s1 }!.automation.volume.map(\.beat).contains(232)
+          && soft.clips.first { $0.id == s2 }!.automation.volume.isEmpty, "a point where the tail begins; the incoming one untouched")
+    AutoMix.softEnding = false
+}
+
+section("auto mix: a dropped track snaps to where its mix begins") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats
+    let grids: GridLookup = { $0 == b ? gridB : grid }                          // b: 128 beats, pre-roll 0.5333
+    var mix = MixDocument()
+    _ = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    func start(_ beat: Double, lane: Int = 1, length: Double = 240, setting: Int = 64) -> Double? {
+        mix.mixStart(dropAt: beat, lane: lane, length: length, setting: setting, sections: nil, grids: grids)
+    }
+    check(start(100) == 176 && start(20) == 176, "dropped early over a track ending at 240: 64 beats before its end")
+    check(start(100, setting: 32) == 208 && start(100, setting: 8) == 232, "the length chosen")
+    check(start(200) == nil && start(176) == nil, "already inside the mix: left where it is")
+    check(start(100, setting: 0) == nil, "the whole overlap: the drop says where")
+    check(start(100, lane: 0) == nil && start(300) == nil, "nothing on another lane plays there")
+    check(start(100, length: 100) == nil && start(100, length: 64) == nil,
+          "a piece that would end first, or not outlast the mix: not a mix")
+
+    var dropped = mix
+    let alone = dropped
+    let second = try! dropped.addClipAtMix(trackID: a, grid: grid, lane: 1, startBeat: 100, setting: 64, sections: nil, grids: grids)
+    check(dropped.clips.first { $0.id == second }!.anchorBeat == 176, "placed at 176, not at 100")
+    dropped.remix([second], from: alone, style: .vocalsDrumsOut, maxBeats: 64, grids: grids)
+    check(dropped.placedMarks(grids).map(\.start) == [176] && dropped.clips.first { $0.id == second }!.automation.volume.isEmpty,
+          "its mix begins with it: no wait in silence")
+
+    // An intro before bar one, on a track of 128 beats dropped at 150 (it
+    // plays on to 278, past A's end): the first bar line that keeps all of
+    // it inside the mix. Left edge = anchor − 0.5333, so 176 would start
+    // at 175.47, before the mix; 180 it is.
+    var lead = mix
+    let early = try! lead.addClipAtMix(trackID: b, grid: gridB, lane: 1, startBeat: 150, setting: 64, sections: nil, grids: grids)
+    check(lead.clips.first { $0.id == early }!.anchorBeat == 180, "a pre-roll: the bar line after: \(lead.clips.first { $0.id == early }!.anchorBeat)")
+
+    // No room where the mix begins: where it was dropped, as before.
+    var tight = mix
+    _ = try! tight.addClip(trackID: a, grid: grid, lane: 1, startBeat: 352, grids: grids)   // 352…592
+    let kept = try! tight.addClipAtMix(trackID: a, grid: grid, lane: 1, startBeat: 100, setting: 64, sections: nil, grids: grids)
+    check(tight.clips.first { $0.id == kept }!.anchorBeat == 100, "176…416 is taken: it stays at 100")
+    let inside = try! mix.addClipAtMix(trackID: a, grid: grid, lane: 1, startBeat: 200, setting: 64, sections: nil, grids: grids)
+    check(mix.clips.first { $0.id == inside }!.anchorBeat == 200, "dropped inside the mix: where it was dropped")
+}
+
+section("auto mix: over the outro, from the song's sections") {
+    let a = UUID(), b = UUID(), plain = UUID(), short = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)  // 240 beats
+    let grids: GridLookup = { _ in grid }
+    // 100 s at 120 BPM is beat 200: an outro of 40 beats.
+    let sections: SectionLookup = { id in
+        switch id {
+        case a, b: [SongSection(startSeconds: 0, kind: .intro), SongSection(startSeconds: 20, kind: .verse),
+                    SongSection(startSeconds: 100, kind: .outro)]
+        case plain: [SongSection(startSeconds: 0, kind: .intro), SongSection(startSeconds: 20, kind: .chorus)]
+        case short: [SongSection(startSeconds: 0, kind: .verse), SongSection(startSeconds: 118, kind: .outro)]
+        default: []
+        }
+    }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    check(mix.outroBeats(of: first, sections: sections, grids: grids) == 40, "from beat 200 to the end at 240")
+    check(mix.mixBeats(AutoMix.outroLength, outgoing: first, sections: sections, grids: grids) == 40
+          && mix.mixBeats(AutoMix.outroLength, outgoing: first, sections: nil, grids: grids) == 32
+          && mix.mixBeats(16, outgoing: first, sections: sections, grids: grids) == 16
+          && mix.mixBeats(0, outgoing: first, sections: sections, grids: grids) == 0, "the setting as beats; 32 with no sections")
+    var others = MixDocument()
+    let p = try! others.addClip(trackID: plain, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    let q = try! others.addClip(trackID: short, grid: grid, lane: 1, startBeat: 0, grids: grids)
+    check(others.outroBeats(of: p, sections: sections, grids: grids) == nil
+          && others.outroBeats(of: q, sections: sections, grids: grids) == nil
+          && others.mixBeats(AutoMix.outroLength, outgoing: p, sections: sections, grids: grids) == 32,
+          "no outro, or one of four beats: none, and 32 it is")
+    var trimmed = mix
+    try! trimmed.trimClip(first, edge: .end, to: 220, grids: grids)
+    check(trimmed.outroBeats(of: first, sections: sections, grids: grids) == 20, "trimmed to 220: what is left of it")
+
+    check(mix.mixStart(dropAt: 100, lane: 1, length: 240, setting: AutoMix.outroLength, sections: sections, grids: grids) == 200,
+          "a drop snaps to where the outro begins")
+    let alone = mix
+    let second = try! mix.addClipAtMix(trackID: b, grid: grid, lane: 1, startBeat: 100, setting: AutoMix.outroLength,
+                                       sections: sections, grids: grids)
+    mix.remix([second], from: alone, style: .air, maxBeats: AutoMix.outroLength, sections: sections, grids: grids)
+    let bars = mix.placedMarks(grids)
+    check(mix.clips.first { $0.id == second }!.anchorBeat == 200 && bars.count == 1 && bars[0].start == 200 && bars[0].end == 240,
+          "and the mix is written over the outro: \(bars)")
+    // Dragged back to 100: the mix stays on the outro, the track waits.
+    let placed = mix
+    try! mix.moveClips([second], dragging: second, anchorBeat: 100, lane: 1, grids: grids)
+    mix.remix([second], from: placed, style: .air, maxBeats: AutoMix.outroLength, sections: sections, grids: grids)
+    let waiting = AutomationCurve(kind: .volume, automation: mix.clips.first { $0.id == second }!.automation)
+    check(mix.placedMarks(grids).map(\.start) == [200] && waiting.value(at: 50) == Automation.silenceDB
+          && near(waiting.value(at: 140), -4, 0.01), "moved early: silent to beat 200, in by 240")
+    check(AutoMix.lengths.contains(AutoMix.outroLength) && AutoMix.lengthTitle(AutoMix.outroLength) == "The Outro (from the Sections)"
+          && AutoMix.lengthShort(AutoMix.outroLength) == "Outro" && AutoMix.lengthShort(64) == "64" && AutoMix.lengthShort(0) == "",
+          "the menu's words")
+}
+
+section("mixing an ending: one click on a track, or a part marked on it") {
+    let a = UUID(), b = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    func pair(_ start: Double) -> (MixDocument, UUID, UUID) {
+        var mix = MixDocument()
+        let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+        let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: start, grids: grids)
+        return (mix, first, second)
+    }
+    func automation(_ mix: MixDocument, _ id: UUID) -> ClipAutomation { mix.clips.first { $0.id == id }!.automation }
+    func volume(_ mix: MixDocument, _ id: UUID) -> AutomationCurve { AutomationCurve(kind: .volume, automation: automation(mix, id)) }
+
+    // B lies over A from 64: the mix goes over the last 32 beats of that.
+    var (mix, first, second) = pair(64)
+    check((try? mix.mixEndings(of: [first], choice: .preset(.air), setting: 32, sections: nil, grids: grids)) == 1, "one transition written")
+    var bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 208 && bars[0].end == 240 && bars[0].style == .air, "over 208…240: \(bars)")
+    check(volume(mix, second).value(at: 100) == Automation.silenceDB && near(volume(mix, second).value(at: 176), -4, 0.01)
+          && near(volume(mix, first).value(at: 200), -4, 0.01) && volume(mix, first).value(at: 240) == Automation.silenceDB,
+          "the next track silent until then, the selected one out at its end")
+    // Another style and length, on the incoming track this time: in place of the first.
+    check((try? mix.mixEndings(of: [second], choice: .preset(.soft), setting: 16, sections: nil, grids: grids)) == 1, "the track coming in picks the same overlap")
+    bars = mix.placedMarks(grids)
+    check(bars.count == 1 && bars[0].start == 224 && bars[0].style == .soft && automation(mix, first).highPass.isEmpty,
+          "replaced: 224…240, Soft, nothing of Air left: \(bars)")
+    check(automation(mix, second).volume.filter { $0.value == Automation.silenceDB }.count <= 3
+          && automation(mix, first).volume.allSatisfy { $0.beat >= 223.9 }, "and no points of the first mix behind")
+    check((try? mix.mixEndings(of: [first], choice: .preset(.soft), setting: 0, sections: nil, grids: grids)) == 1
+          && mix.placedMarks(grids).map(\.start) == [64], "the whole overlap, when that is the length")
+
+    // Nothing to mix into: the track's own ending fades.
+    var lone = MixDocument()
+    let z = try! lone.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    check((try? lone.mixEndings(of: [z], choice: .preset(.soft), setting: 32, sections: nil, grids: grids)) == 1, "an ending on its own")
+    check(near(volume(lone, z).value(at: 208), -4, 0.01) && near(volume(lone, z).value(at: 224), -10.0206, 0.001)
+          && volume(lone, z).value(at: 240) == Automation.silenceDB && lone.placedMarks(grids).isEmpty,
+          "a linear fade over its last 32 beats, and no bar")
+    let before = lone
+    check((try? lone.mixEndings(of: [z], choice: .preset(.vocalsDrumsOut), setting: 32, sections: nil, grids: grids)) == nil && lone == before,
+          "a style with no fade of its own has nothing to write there, and says so")
+    check((try? lone.mixEndings(of: [UUID()], choice: .preset(.soft), setting: 32, sections: nil, grids: grids)) == nil, "no such track")
+
+    // A part marked anywhere on A, a length chosen: at the ending all the same.
+    (mix, first, second) = pair(64)
+    check((try? mix.applyTransitionAtEnds(.preset(.air), over: [ClipRange(clip: first, start: 100, end: 110)], setting: 32,
+                                         sections: nil, grids: grids)) == 2 && mix.placedMarks(grids).map(\.start) == [208],
+          "marked at 100…110 on the outgoing track: the mix at 208…240")
+    check(volume(mix, second).value(at: 100) == Automation.silenceDB, "the next track held until it begins")
+    (mix, first, second) = pair(64)
+    check((try? mix.applyTransitionAtEnds(.preset(.air), over: [ClipRange(clip: second, start: 64, end: 80)], setting: 16,
+                                         sections: nil, grids: grids)) == 2 && mix.placedMarks(grids).map(\.start) == [224],
+          "marked on the incoming track's intro: the same overlap's ending")
+    check((try? mix.applyTransitionAtEnds(.preset(.soft), over: [ClipRange(clip: first, start: 10, end: 20),
+                                                               ClipRange(clip: second, start: 300, end: 304)], setting: 32,
+                                         sections: nil, grids: grids)) == 2 && mix.placedMarks(grids).map(\.start) == [208]
+          && mix.placedMarks(grids).count == 1, "both marked: the same, and one bar")
+
+    // Two tracks that do not overlap: an outro of 16 on one, an intro of 16 on the other.
+    (mix, first, second) = pair(256)
+    try! mix.applyTransitionAtEnds(.preset(.soft), over: [ClipRange(clip: second, start: 300, end: 310),
+                                                         ClipRange(clip: first, start: 30, end: 40)], setting: 16, sections: nil, grids: grids)
+    check(near(volume(mix, first).value(at: 220), -4, 0.01) && volume(mix, first).value(at: 240) == Automation.silenceDB
+          && volume(mix, second).value(at: 0) == Automation.silenceDB && near(volume(mix, second).value(at: 16), -4, 0.01),
+          "the first out over 224…240, the second in over 256…272")
+    // One track alone, marked near its start: its intro.
+    var intro = MixDocument()
+    let i = try! intro.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    try! intro.applyTransitionAtEnds(.preset(.soft), over: [ClipRange(clip: i, start: 0, end: 8)], setting: 16, sections: nil, grids: grids)
+    check(volume(intro, i).value(at: 0) == Automation.silenceDB && near(volume(intro, i).value(at: 16), -4, 0.01)
+          && near(volume(intro, i).value(at: 230), -4, 0.01), "marked near its start: in over its first 16, its ending left alone")
+}
+
+section("sections: the next track brought in at a line") {
+    let a = UUID(), b = UUID(), c = UUID()
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument()
+    let first = try! mix.addClip(trackID: a, grid: grid, lane: 0, startBeat: 0, grids: grids)
+    var before = mix
+    let second = try! mix.addClip(trackID: b, grid: grid, lane: 1, startBeat: 208, grids: grids)   // 208…448
+    mix.remix([second], from: before, style: .air, grids: grids)
+    before = mix
+    let third = try! mix.addClip(trackID: c, grid: grid, lane: 0, startBeat: 416, grids: grids)    // 416…656
+    mix.remix([third], from: before, style: .air, grids: grids)
+    check(mix.placedMarks(grids).map(\.start) == [208, 416], "A into B at 208, B into C at 416")
+    try! mix.apply(.preset(.tape), toMark: mix.placedMarks(grids)[0].ref, grids: grids)
+    func clip(_ id: UUID) -> Clip { mix.clips.first { $0.id == id }! }
+    let thirdWas = clip(third).automation
+
+    // B is brought in at 176, a section line of A: 32 beats earlier.
+    check((try? mix.bringNext(into: first, atBeat: 176, style: .air, grids: grids)) == second, "B is the track after A")
+    check(clip(second).anchorBeat == 176 && clip(third).anchorBeat == 384, "B starts there, and C follows it: \(clip(second).anchorBeat), \(clip(third).anchorBeat)")
+    let bars = mix.placedMarks(grids)
+    check(bars.count == 2 && bars[0].start == 176 && bars[0].end == 240 && bars[1].start == 384 && bars[1].end == 416,
+          "the mix from the line to A's end; B into C as far from B as it was: \(bars)")
+    check(bars[0].style == .tape && !clip(first).automation.lowPass.isEmpty && clip(first).automation.highPass.isEmpty,
+          "the bar keeps the style it had")
+    let out = AutomationCurve(kind: .volume, automation: clip(first).automation)
+    check(near(out.value(at: 170), -4, 0.01) && out.value(at: 240) == Automation.silenceDB
+          && clip(first).automation.volume.allSatisfy { $0.beat >= 175.9 || $0.beat > 240 }, "A fades from 176, nothing left at 208")
+    check(clip(third).automation == thirdWas, "C's own mix is untouched, moved with it")
+
+    // Off a bar line: the nearest one.
+    try! mix.bringNext(into: first, atBeat: 189.7, style: .air, grids: grids)
+    check(clip(second).anchorBeat == 188 && clip(third).anchorBeat == 396 && mix.placedMarks(grids).map(\.start) == [188, 396],
+          "189.7 is nearest bar 188")
+    let kept = mix
+    check((try? mix.bringNext(into: first, atBeat: 240, style: .air, grids: grids)) == nil
+          && (try? mix.bringNext(into: first, atBeat: 0, style: .air, grids: grids)) == nil && mix == kept,
+          "not at the track's very start or end")
+    check((try? mix.bringNext(into: third, atBeat: 500, style: .air, grids: grids)) == nil && mix == kept,
+          "the last track has none after it")
+}
+
+section("lanes: four in a new mix, the top two taking turns, any of them folded away") {
+    check(Clip.newMixLanes == 4 && MixDocument(laneCount: Clip.newMixLanes).laneCount == 4 && MixDocument().laneCount == 2,
+          "a new mix opens with four; the fewest is still two")
+    check(MixDocument.lanesAfter(nil, count: 4) == [0, 1, 2, 3] && MixDocument.lanesAfter(0, count: 4) == [1, 2, 3, 0]
+          && MixDocument.lanesAfter(1, count: 4) == [0, 2, 3, 1] && MixDocument.lanesAfter(3, count: 6) == [0, 1, 2, 4, 5, 3],
+          "four or more: the others from the top")
+    check(MixDocument.lanesAfter(1, count: 3) == [2, 0, 1] && MixDocument.lanesAfter(2, count: 3) == [0, 1, 2]
+          && MixDocument.lanesAfter(1, count: 2) == [0, 1] && MixDocument.lanesAfter(nil, count: 2) == [0, 1],
+          "up to three: round, as before")
+    let grid = SourceGrid(bpm: 120, firstBeatSeconds: 0, durationSeconds: 120)
+    let grids: GridLookup = { _ in grid }
+    var mix = MixDocument(laneCount: 4)
+    for _ in 0..<4 { _ = try! mix.addClip(trackID: UUID(), grid: grid, beatmix: .beats32, grids: grids) }
+    check(mix.clips.map(\.lane) == [0, 1, 0, 1] && mix.clips.map(\.anchorBeat) == [0, 208, 416, 624],
+          "four tracks at the end of a four-lane mix: A, B, A, B: \(mix.clips.map(\.lane))")
+    var plain = MixDocument(laneCount: 4)
+    for _ in 0..<3 { _ = try! plain.addClip(trackID: UUID(), grid: grid, grids: grids) }
+    check(plain.clips.map(\.lane) == [0, 1, 0], "the plain add too: \(plain.clips.map(\.lane))")
+
+    // Folded lanes take a strip each; the open ones share the rest.
+    let strip = LaneGeometry.collapsedLane
+    check(strip == 26 && LaneGeometry.heights(total: 400, expanded: [false, false, false, false],
+                                              collapsed: [false, false, true, true]) == [174, 174, 26, 26], "two open, two folded")
+    check(LaneGeometry.heights(total: 400, expanded: [false, false, false, false], collapsed: [true, true, true, true]) == [26, 26, 26, 26]
+          && LaneGeometry.heights(total: 400, expanded: [true, false], collapsed: [true, false]) == [26, 374],
+          "all folded; and a fold beats open stems")
+    check(LaneGeometry.heights(total: 300, expanded: [false, false, false]) == [100, 100, 100]
+          && LaneGeometry.heights(total: 300, expanded: [false, false, false], collapsed: [false, false, false]) == [100, 100, 100],
+          "none folded: as it always was")
+    // A drag on an open lane's edge works out of what the open ones share: 426 less a strip is 400.
+    let three = LaneGeometry.scale(forHeight: 300, at: 0, total: 426, expanded: [false, false, false], scales: [1, 1, 1],
+                                   collapsed: [false, false, true])
+    check(near(three, 3, 1e-9) && LaneGeometry.heights(total: 426, expanded: [false, false, false], scales: [three, 1, 1],
+                                                       collapsed: [false, false, true]) == [300, 100, 26],
+          "300 of the 400 two open lanes share is three times the other: \(three)")
+    check(LaneGeometry.scale(forHeight: 200, at: 2, total: 426, expanded: [false, false, false], scales: [1, 1, 2],
+                             collapsed: [false, false, true]) == 2, "a folded lane keeps the size it had")
 }
 
 section("stem focus: a stem pushed up stays at its level; only the others drop") {
@@ -7342,6 +8080,51 @@ section("sections: a song's vocals and drums heard, and kept small") {
     check(StemLevels(data: levels.data()) == levels, "written and read back")
     check(StemLevels(data: levels.data().dropLast(3)) == nil, "a file cut short is not read")
     check(CacheSweep.orphans(among: ["\(UUID().uuidString).ht1.lvl"], keeping: []).count == 1, "swept with its track")
+}
+
+section("stem knobs: a lane's stem levels, on every clip of the lane") {
+    var doc = MixDocument(laneCount: 3)
+    try! doc.addClip(trackID: trackA, grid: testGrid, lane: 0, startBeat: 0, grids: grids)
+    try! doc.addClip(trackID: trackB, grid: gridB, lane: 1, startBeat: 200, grids: grids)
+    let plain = try! JSONEncoder().encode(doc.lanes[0])
+    check(!String(decoding: plain, as: UTF8.self).contains("stemGains"), "a lane without stem levels writes none")
+    check(doc.playedParts(doc.clips[0]) == doc.clips[0].parts, "and plays its clips' stems as they are")
+
+    doc.lanes[0].setStemGain(.vocals, -6.4)
+    check(doc.lanes[0].stemGain(.vocals) == -6, "whole dB: −6.4 is −6")
+    check(doc.playedParts(doc.clips[0]).vocals.gainDB == -6 && doc.playedParts(doc.clips[0]).drums.gainDB == 0,
+          "the lane's vocals 6 dB down, the drums as they were")
+    check(doc.playedParts(doc.clips[1]) == doc.clips[1].parts, "the other lane's clip is not touched")
+    check(doc.playedParts(doc.clips[0]).playsStems, "levels apart need the stems")
+
+    // On top of the clip's own stem level, held to the clip gain's range.
+    doc.clips[0].parts.vocals.gainDB = -20
+    check(doc.playedParts(doc.clips[0]).vocals.gainDB == -24, "−20 and −6 stop at −24")
+    doc.clips[0].parts.vocals.gainDB = 0
+
+    doc.lanes[0].setStemGain(.vocals, 99)
+    check(doc.lanes[0].stemGain(.vocals) == 12, "no higher than +12")
+    doc.lanes[0].setStemGain(.vocals, 3)
+    // Under Stem Focus a push on the knob is a push like any other: the
+    // vocals stay at their level and the others go down 4 dB a dB.
+    let rest = AutomationKind.volume.restValue
+    let focused = doc.playedParts(doc.clips[0]).focused()
+    func at(_ s: Stem) -> Double { AutomationCurve(kind: .volume, automation: focused[s].automation).value(at: 10) }
+    check(focused.vocals.gainDB == 0, "pushed up on the knob, the vocals are not louder")
+    check(near(at(.drums), rest - 12, 1e-9) && near(at(.bass), rest - 12, 1e-9) && near(at(.other), rest - 12, 1e-9),
+          "and the others are 12 dB down")
+
+    let stored = try! JSONEncoder().encode(doc.lanes[0])
+    check((try? JSONDecoder().decode(LaneSettings.self, from: stored)) == doc.lanes[0], "written with the lane and read back")
+    doc.lanes[0].setStemGain(.vocals, 0)
+    check(doc.lanes[0] == LaneSettings(), "back at 0 dB the lane is as it was")
+
+    // The knob: 0 dB straight up, −24 at the left end, +12 at the right.
+    check(StemKnobMath.fraction(dB: 0) == 0.5 && StemKnobMath.fraction(dB: -24) == 0 && StemKnobMath.fraction(dB: 12) == 1,
+          "the ends and the middle of the travel")
+    check(StemKnobMath.fraction(dB: -12) == 0.25 && StemKnobMath.fraction(dB: 6) == 0.75, "halfway down and halfway up")
+    check(StemKnobMath.label(dB: 0) == "0" && StemKnobMath.label(dB: 3) == "+3" && StemKnobMath.label(dB: -12) == "−12",
+          "read as 0, +3, −12")
 }
 
 print("\(checks) checks, \(failures) failed")

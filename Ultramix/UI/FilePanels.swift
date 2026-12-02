@@ -72,7 +72,7 @@ enum FilePanels {
         // while the panel's permission for it lasts.
         let box = NSButton(checkboxWithTitle: "Also write the measured BPM into the original files", target: nil, action: nil)
         box.state = UserDefaults.standard.bool(forKey: tagOriginalsKey) ? .on : .off
-        box.toolTip = "As each track is analysed, its tempo is written into the file it was imported from - not only into Ultramix's copy."
+        box.toolTip = "As each track is analysed, its tempo is written into the file it was imported from - not only into Legacy Mix's copy."
         let holder = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 56))
         copyBox.frame = NSRect(x: 16, y: 30, width: 430, height: 20)
         box.frame = NSRect(x: 16, y: 6, width: 430, height: 20)
@@ -97,7 +97,7 @@ enum FilePanels {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Write BPM"
-        panel.message = "Choose the folder your original songs live in. Ultramix writes each track's measured tempo into the file it was imported from, and touches nothing else in there."
+        panel.message = "Choose the folder your original songs live in. Legacy Mix writes each track's measured tempo into the file it was imported from, and touches nothing else in there."
         panel.directoryURL = library.commonSourceFolder
         if panel.runModal() == .OK, let url = panel.url {
             library.writeBPMTagsToOriginals(in: url)
@@ -126,7 +126,7 @@ enum FilePanels {
         let when = Date(timeIntervalSince1970: recovery.savedAt).formatted(date: .abbreviated, time: .shortened)
         let alert = NSAlert()
         alert.messageText = "Restore the unsaved changes to “\(name)”?"
-        alert.informativeText = "Ultramix was closed before this mix was saved. Its autosave from \(when) has \(recovery.mix.clips.count) \(recovery.mix.clips.count == 1 ? "clip" : "clips"). Restore opens it as it was then, still unsaved; Discard deletes the autosave."
+        alert.informativeText = "Legacy Mix was closed before this mix was saved. Its autosave from \(when) has \(recovery.mix.clips.count) \(recovery.mix.clips.count == 1 ? "clip" : "clips"). Restore opens it as it was then, still unsaved; Discard deletes the autosave."
         alert.addButton(withTitle: "Restore")
         alert.addButton(withTitle: "Discard")
         if alert.runModal() == .alertFirstButtonReturn {

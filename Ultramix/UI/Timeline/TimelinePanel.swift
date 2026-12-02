@@ -60,9 +60,10 @@ struct TimelinePanel: View {
     }
     /// The point under the pointer, for its right-click menu.
     @State private var hoveredPoint: NodeReadout?
-    /// The point whose value is being typed in, and the text so far.
-    @State private var valueEdit: NodeReadout?
-    @State private var valueDraft = ""
+    /// The number being typed in where it stands - a tempo point's or an
+    /// automation point's - and the text so far (see InlineEdit).
+    @State private var inlineEdit: InlineEdit?
+    @State private var inlineDraft = ""
     @State private var marquee: CGRect?
     /// A transition bar being drawn in the strip, in timeline beats.
     @State private var draftMark: ClosedRange<Double>?
@@ -72,6 +73,11 @@ struct TimelinePanel: View {
     @State private var hoveredClip: UUID?
     /// The kind of song section under the pointer, for the context menu.
     @State private var hoveredSection: SectionKind?
+    /// The tempo point under the pointer, for the context menu.
+    @State private var hoveredTempo: TempoHit?
+    /// The tempo lane's range, held while one of its points is dragged
+    /// (TimelineSnapshot.tempoHold).
+    @State private var tempoHold: ClosedRange<Double>?
     /// Where the pointer was last, in timeline beats: what the section
     /// commands of the context menu work at. Not view state - it changes
     /// with every move of the mouse, and nothing is drawn from it.
@@ -85,6 +91,9 @@ struct TimelinePanel: View {
     /// redraw the timeline on every move.
     @State private var wheel = WheelState()
     @FocusState private var focused: Bool
+    /// A text field has the keyboard - the master tempo's, in the header
+    /// beside the lanes. Then no key is the timeline's.
+    private var typing: Bool { NSApp.keyWindow?.firstResponder is NSText }
     @Environment(\.accent) private var accent
 
     /// Wide enough for the lane's name, M/S and its two knobs side by side -
@@ -102,8 +111,32 @@ struct TimelinePanel: View {
         var pending: (beat: Double, x: CGFloat)?
     }
 
+    /// A tempo point: the one at the start of the mix, or a clip's.
+    private enum TempoHit: Equatable {
+        case opening
+        case clip(UUID)
+    }
+
+    /// A number typed in where it stands: which point's, where the field
+    /// goes (in the timeline's own coordinates), and what it showed when it
+    /// opened - a field left as it was changes nothing, so a level drawn at
+    /// -4.03 dB is not rounded to the "-4.0 dB" it reads as.
+    private struct InlineEdit: Equatable {
+        enum Target: Equatable {
+            case tempo(TempoHit)
+            case value(NodeReadout)
+        }
+        var target: Target
+        var frame: CGRect
+        var original: String
+    }
+
     private enum DragState {
         case scrub
+        /// Dragging the point at the start of the mix: the tempo it opens
+        /// at. `carry` takes the first tempo point along (see
+        /// MixDocument.setOpeningBPM).
+        case opening(origin: Double, carry: Bool, startY: CGFloat, started: Bool)
         case pendingClip(id: UUID, grab: Double)
         case moveClip(id: UUID, grab: Double)
         /// Pressed in a clip's body, below its title strip: a click puts the
@@ -159,19 +192,22 @@ struct TimelinePanel: View {
             GeometryReader { geometry in
                 let layout = TimelineLayout(pixelsPerBeat: pixelsPerBeat, scrollX: scrollX, size: geometry.size,
                                             laneOrder: heldOrder ?? session.laneOrder, expanded: session.expandedLanes,
-                                            stems: session.shownStems, laneScales: session.laneScales,
+                                            stems: session.shownStems, collapsed: session.collapsedLanes,
+                                            laneScales: session.laneScales,
                                             stemScale: session.stemScale,
                                             tempoHeight: tempoFolded ? TimelineLayout.tempoFoldedHeight
                                                                      : TimelineLayout.tempoOpenHeight)
                 let snapshot = TimelineSnapshot(session: session, library: library, tool: tool, draft: draft,
                                                 selection: automationSelection, marquee: marquee,
-                                                accent: accent, draftMark: draftMark, readout: dragReadout)
+                                                accent: accent, draftMark: draftMark, readout: dragReadout ?? hoveredPoint,
+                                                tempoHold: tempoHold)
                 ScrollView(.horizontal) {
                     Color.clear
                         .frame(width: TimelineLayout.contentWidth(endBeat: session.endBeat, pixelsPerBeat: pixelsPerBeat,
                                                                   viewport: geometry.size.width),
                                height: geometry.size.height)
                         .overlay(alignment: .topLeading) {
+                            ZStack(alignment: .topLeading) {
                             ZStack(alignment: .topLeading) {
                                 Canvas { context, size in
                                     TimelineDrawing.draw(&context, size: size, snapshot: snapshot, layout: layout)
@@ -194,6 +230,24 @@ struct TimelinePanel: View {
                             .contextMenu { canvasMenu }
                             .dropDestination(for: String.self) { items, location in
                                 drop(items, at: location, layout)
+                            }
+                            // The number being typed, on top of where it is
+                            // drawn - outside the canvas's own gestures, so
+                            // a click in the field is the field's.
+                            if let edit = inlineEdit {
+                                InlineNumberField(text: $inlineDraft, accent: accent,
+                                                  onSubmit: {
+                                                      // Return: the keys are the timeline's again.
+                                                      commitInline(edit)
+                                                      focused = true
+                                                  },
+                                                  onLeave: { commitInline(edit) },
+                                                  onCancel: { cancelInline() })
+                                    .frame(width: edit.frame.width, height: edit.frame.height)
+                                    .offset(x: edit.frame.minX, y: edit.frame.minY)
+                                    // A field of its own for each number.
+                                    .id("\(edit.original)@\(edit.frame.minX),\(edit.frame.minY)")
+                            }
                             }
                             .offset(x: scrollX)
                         }
@@ -249,13 +303,19 @@ struct TimelinePanel: View {
             wheel.monitor = nil
             wheel.pointer = nil
         }
+        // Every key below is the timeline's only while nothing is being
+        // typed: the master tempo's field sits inside this view, and a key
+        // taken here never reaches it - "130" typed there was two tools
+        // picked and a nought.
         .onKeyPress(.space) {
+            guard !typing else { return .ignored }
             session.togglePlay()
             return .handled
         }
         // ⌫ arrives as U+007F while `.delete` is U+0008, so it never
         // matches on its own; ⌦ (U+F728) matches `.deleteForward`.
         .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { press in
+            guard !typing else { return .ignored }
             // A picked transition bar goes first: picking it let go of the clips.
             if session.selectedMark != nil {
                 session.removeSelectedMark()
@@ -264,14 +324,20 @@ struct TimelinePanel: View {
             return press.modifiers.contains(.option) ? deleteClipAutomation() : deleteSelected()
         }
         .onKeyPress(.home) {
+            guard !typing else { return .ignored }
             session.seek(toBeat: 0)
             return .handled
         }
-        .onKeyPress(keys: [.tab]) { press in cycleTool(press.modifiers.contains(.shift) ? -1 : 1) }
+        .onKeyPress(keys: [.tab]) { press in
+            guard !typing else { return .ignored }
+            return cycleTool(press.modifiers.contains(.shift) ? -1 : 1)
+        }
         .onKeyPress(characters: CharacterSet(charactersIn: "+-"), phases: [.down, .repeat]) { press in
-            zoomStep(press.characters == "+" ? 1.5 : 1 / 1.5)
+            guard !typing else { return .ignored }
+            return zoomStep(press.characters == "+" ? 1.5 : 1 / 1.5)
         }
         .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+            guard !typing else { return .ignored }
             let direction = press.key == .leftArrow ? -1 : 1
             if press.modifiers.contains(.option) { return nudge(direction) }
             return scroll(direction, page: press.modifiers.contains(.shift))
@@ -289,26 +355,26 @@ struct TimelinePanel: View {
         .onChange(of: tool) {
             if tool != .clips { lastAutomationTool = tool }
         }
-        // The point whose value is typed in: the field opens on what it is.
-        .alert("Set Value", isPresented: Binding(get: { valueEdit != nil }, set: { if !$0 { valueEdit = nil } })) {
-            TextField("Value", text: $valueDraft)
-            Button("Set") { commitValue() }
-            Button("Cancel", role: .cancel) { valueEdit = nil }
-        } message: {
-            Text(valueHint)
-        }
+        // A number being typed stands on a place in the view: scrolling or
+        // zooming away from it finishes it.
+        .onChange(of: scrollX) { finishInline() }
+        .onChange(of: pixelsPerBeat) { finishInline() }
         // [ and ]: the playhead to the previous or next transition, kept in
         // view - every mix point auditioned in turn, without scrolling.
         .onKeyPress(characters: CharacterSet(charactersIn: "[]"), phases: [.down, .repeat]) { press in
-            guard !press.modifiers.contains(.command) else { return .ignored }
+            guard !typing, !press.modifiers.contains(.command) else { return .ignored }
             if let beat = session.jump(press.characters == "]" ? 1 : -1) { reveal(beat) }
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "bBlLmMeEgGaAzZxX12345"), phases: .down) { press in
+        .onKeyPress(characters: CharacterSet(charactersIn: "bBlLmMeEgGaAzZxX12345sSpP"), phases: .down) { press in
             // With ⌘ these are the menus' keys (⌘A, ⌘X, ⌘Z, ⌘1 …), not these.
-            guard !press.modifiers.contains(.command) else { return .ignored }
+            guard !typing, !press.modifiers.contains(.command) else { return .ignored }
             switch press.characters.lowercased() {
             case "g": session.toggleSnap()
+            // Going through the mixes: S the next style for the mix at the
+            // playhead (⇧S the one before), P plays it round and round.
+            case "s": session.cycleMixStyle(press.modifiers.contains(.shift) ? -1 : 1)
+            case "p": session.toggleAudition()
             // A, as in a DAW: between the clips and the automation lane
             // used last. 1 to 5 pick a lane outright, in the bar's order.
             case "a": session.tool = tool == .clips ? lastAutomationTool : .clips
@@ -379,11 +445,128 @@ struct TimelinePanel: View {
         scrollPosition.scrollTo(x: max(0, x - viewportWidth * 0.25))
     }
 
+    // MARK: - A tempo typed in
+
+    /// The tempo a point shows now: the master's while it is locked.
+    private func tempoShown(_ hit: TempoHit) -> Double {
+        let document = session.document
+        if document.masterLocked, let master = document.masterBPM { return master }
+        switch hit {
+        case .opening:
+            return document.projectBPM
+        case .clip(let id):
+            guard let clip = document.clips.first(where: { $0.id == id }) else { return document.projectBPM }
+            return clip.targetBPM ?? session.grids(clip.trackID)?.bpm ?? document.projectBPM
+        }
+    }
+
+    /// Opens the field on a tempo point's number: over the number where it
+    /// is written, beside the point where it is not (a folded strip, or a
+    /// number that had no room).
+    private func editTempo(_ hit: TempoHit, _ layout: TimelineLayout? = nil, _ snapshot: TimelineSnapshot? = nil) {
+        guard let layout = layout ?? pointer.layout else { return }
+        let snapshot = snapshot ?? TimelineSnapshot(session: session, library: library, tool: tool, draft: nil)
+        let id: UUID? = { if case .clip(let id) = hit { return id } else { return nil } }()
+        var anchor = TimelineDrawing.tempoLabelRects(snapshot, layout).first { $0.clip == id }?.rect
+        if anchor == nil, let point = TimelineDrawing.tempoPoints(snapshot, layout).first(where: { $0.clip == id }) {
+            let y = TimelineDrawing.tempoY(point.bpm, scale: TimelineDrawing.tempoScale(snapshot, layout), layout: layout)
+            anchor = CGRect(x: point.x + 8, y: y - 6, width: 30, height: 12)
+        }
+        guard let anchor else { return }
+        let size = CGSize(width: 62, height: 20)
+        let frame = CGRect(x: min(max(anchor.minX - 5, 0), layout.size.width - size.width),
+                           y: min(max(anchor.midY - size.height / 2, layout.tempoRect.minY),
+                                  max(layout.tempoRect.minY, layout.tempoRect.maxY - size.height)),
+                           width: size.width, height: size.height)
+        openInline(.tempo(hit), frame: frame, text: String(format: "%.2f", tempoShown(hit)))
+    }
+
+    @ViewBuilder
+    private func tempoMenu(_ hit: TempoHit) -> some View {
+        let locked = session.document.masterLocked
+        Button(locked ? "Set Master Tempo…" : "Set Tempo…") { editTempo(hit) }
+        if !locked {
+            switch hit {
+            case .opening:
+                Button("Match the First Track") {
+                    let grids = session.grids
+                    if let first = session.document.firstPointBPM(grids) {
+                        session.perform { $0.setOpeningBPM(first, grids: grids) }
+                    }
+                }
+                .disabled(session.document.opensFlat(session.grids))
+            case .clip(let id):
+                Button("Back to the Track's Own Tempo") { session.perform { $0.setTargetBPM(id, nil) } }
+                    .disabled(session.document.clips.first { $0.id == id }?.targetBPM == nil)
+            }
+        }
+    }
+
+    private func commitTempo(_ hit: TempoHit, _ text: String) {
+        guard let bpm = BPMInput.parse(text) else {
+            session.message = "“\(text)” is not a tempo."
+            return
+        }
+        let grids = session.grids
+        if session.document.masterLocked {
+            session.perform { $0.setMasterBPM(bpm) }
+            return
+        }
+        switch hit {
+        case .opening:
+            // A flat opening stays flat: the first track's point goes along.
+            let carry = session.document.opensFlat(grids)
+            session.perform { $0.setOpeningBPM(bpm, carrying: carry, grids: grids) }
+        case .clip(let id):
+            session.perform { $0.setTargetBPM(id, bpm) }
+        }
+    }
+
     // MARK: - A value typed in
 
-    /// What the Set Value field takes, for the point being set.
-    private var valueHint: String {
-        guard let point = valueEdit else { return "" }
+    // A click on a number - or Set Value… and Set Tempo… in the menus -
+    // opens a field on the number itself: Return sets it, Escape leaves it,
+    // and a click anywhere else sets it too, as leaving a cell does. No
+    // window comes up over the mix for the sake of four digits.
+
+    private func openInline(_ target: InlineEdit.Target, frame: CGRect, text: String) {
+        // One at a time: what was being typed elsewhere is set first.
+        finishInline()
+        inlineDraft = text
+        inlineEdit = InlineEdit(target: target, frame: frame, original: text)
+        switch target {
+        case .tempo:
+            session.hint = "Type a tempo, \(Int(TempoMap.bpmRange.lowerBound)) to \(Int(TempoMap.bpmRange.upperBound)) BPM. Return sets it, Escape leaves it as it was."
+        case .value(let point):
+            session.hint = valueHint(point) + " Return sets it, Escape leaves it as it was."
+        }
+    }
+
+    /// Sets what is being typed, if anything is.
+    private func finishInline() {
+        if let edit = inlineEdit { commitInline(edit) }
+    }
+
+    private func cancelInline() {
+        inlineEdit = nil
+        focused = true
+    }
+
+    /// Sets the number typed - for the edit the field was opened for: a
+    /// field that has since been closed or replaced sets nothing.
+    private func commitInline(_ edit: InlineEdit) {
+        guard inlineEdit == edit else { return }
+        inlineEdit = nil
+        let text = inlineDraft
+        guard text != edit.original else { return }
+        switch edit.target {
+        case .tempo(let hit): commitTempo(hit, text)
+        case .value(let point): commitValue(point, text)
+        }
+    }
+
+    /// What the field takes, for the point being set.
+    private func valueHint(_ point: NodeReadout) -> String {
         let many = automationSelection.map { $0.contains(point.node, clip: point.clip)
             && $0.nodes.values.reduce(0) { $0 + $1.count } > 1 } ?? false
         let all = many ? " Every selected point is set." : ""
@@ -396,16 +579,23 @@ struct TimelinePanel: View {
         }
     }
 
-    private func editValue(_ point: NodeReadout) {
-        valueDraft = point.kind.readout(point.node.value, onStem: point.part != nil)
-        valueEdit = point
+    /// Opens the field on a point's value, over the tag that shows it.
+    private func editValue(_ point: NodeReadout, _ layout: TimelineLayout? = nil) {
+        guard let layout = layout ?? pointer.layout,
+              let clip = session.document.clips.first(where: { $0.id == point.clip }) else { return }
+        let at = CGPoint(x: layout.x(point.node.beat + Double(clip.anchorBeat)),
+                         y: layout.y(value: point.node.value, kind: point.kind, lane: clip.lane, part: point.part))
+        let words = point.kind.readout(point.node.value, onStem: point.part != nil)
+        let tag = TimelineDrawing.nodeTag(at: at, textSize: TimelineDrawing.nodeTagTextSize(words), in: layout.size)
+        let size = CGSize(width: max(tag.width + 16, 76), height: max(tag.height, 20))
+        let frame = CGRect(x: min(max(tag.minX, 0), layout.size.width - size.width),
+                           y: max(tag.midY - size.height / 2, 0), width: size.width, height: size.height)
+        openInline(.value(point), frame: frame, text: words)
     }
 
-    private func commitValue() {
-        guard let point = valueEdit else { return }
-        valueEdit = nil
-        guard let value = point.kind.value(fromText: valueDraft, onStem: point.part != nil) else {
-            session.message = "“\(valueDraft)” is not a value for this lane."
+    private func commitValue(_ point: NodeReadout, _ text: String) {
+        guard let value = point.kind.value(fromText: text, onStem: point.part != nil) else {
+            session.message = "“\(text)” is not a value for this lane."
             return
         }
         session.setPointValue(value, for: point)
@@ -571,17 +761,32 @@ struct TimelinePanel: View {
                 finish(value, layout)
                 drag = nil
                 heldOrder = nil
+                tempoHold = nil
             }
     }
 
     private func begin(at p: CGPoint, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> DragState {
         let modifiers = NSEvent.modifierFlags
+        // A press anywhere in the timeline sets what was being typed.
+        finishInline()
+        pointer.layout = layout
         if p.y < TimelineLayout.rulerHeight {
             session.seek(toBeat: max(0, layout.beat(p.x)))
             return .scrub
         }
         if layout.transitionRect.contains(p) {
             return beginMark(at: p, layout, snapshot)
+        }
+        // A click on the number beside a point types the value in: the
+        // tempo's in the tempo strip, a level, pan or filter point's in its
+        // tag - which shows while the pointer is on the point or the tag.
+        if let hit = tempoLabelHit(at: p, layout, snapshot) {
+            editTempo(hit, layout, snapshot)
+            return .nothing
+        }
+        if let point = hoveredPoint, pointHit(at: p, layout, snapshot) == nil, onTag(of: point, p, layout, snapshot) {
+            editValue(point, layout)
+            return .nothing
         }
         if layout.tempoRect.contains(p) {
             // DragGesture has no click count; the mouse-down that starts it
@@ -592,7 +797,20 @@ struct TimelinePanel: View {
             if let master = snapshot.master {
                 guard let clip = tempoPoint(near: p.x, layout, snapshot) else { return .nothing }
                 session.selection = [clip.id]
+                tempoHold = TimelineDrawing.tempoScale(snapshot, layout)
                 return .master(origin: master, startY: p.y, started: false)
+            }
+            if tempoHit(near: p.x, layout, snapshot) == .opening, let opening = snapshot.opening {
+                let grids = session.grids
+                if doubleClick {
+                    // Back to the first track's tempo: a flat opening.
+                    if let first = session.document.firstPointBPM(grids) {
+                        session.perform { $0.setOpeningBPM(first, grids: grids) }
+                    }
+                    return .nothing
+                }
+                tempoHold = TimelineDrawing.tempoScale(snapshot, layout)
+                return .opening(origin: opening, carry: session.document.opensFlat(grids), startY: p.y, started: false)
             }
             if let clip = tempoPoint(near: p.x, layout, snapshot) {
                 session.selection = [clip.id]
@@ -605,6 +823,7 @@ struct TimelinePanel: View {
                     session.beginGesture()
                     return .tempoAnchor(id: clip.id)
                 }
+                tempoHold = TimelineDrawing.tempoScale(snapshot, layout)
                 return .tempo(id: clip.id, origin: clip.targetBPM ?? clip.sourceBPM, startY: p.y, started: false)
             }
             if let clip = rampHandle(near: p.x, layout, snapshot) {
@@ -820,7 +1039,8 @@ struct TimelinePanel: View {
             let scale = LaneGeometry.scale(forHeight: Double(startHeight + p.y - startY), at: index,
                                            total: layout.lanesHeight,
                                            expanded: layout.laneOrder.map { layout.expanded.contains($0) },
-                                           stems: layout.stems.count, scales: layout.scalesInOrder)
+                                           stems: layout.stems.count, scales: layout.scalesInOrder,
+                                           collapsed: layout.collapsedInOrder)
             if session.laneScales[lane] != scale { session.laneScales[lane] = scale }
         case .pendingRange(let id, let start, let adding):
             guard moved > 3 else { return }
@@ -847,6 +1067,15 @@ struct TimelinePanel: View {
             let perPixel = NSEvent.modifierFlags.contains(.shift) ? 0.01 : 0.1
             let bpm = ((origin + Double(startY - p.y) * perPixel) * 100).rounded() / 100
             session.perform(undoable: false, quiet: true) { $0.setTargetBPM(id, bpm) }
+        case .opening(let origin, let carry, let startY, let started):
+            if !started {
+                guard abs(value.translation.height) > 2 else { return }
+                session.beginGesture()
+                self.drag = .opening(origin: origin, carry: carry, startY: startY, started: true)
+            }
+            let perPixel = NSEvent.modifierFlags.contains(.shift) ? 0.01 : 0.1
+            let bpm = ((origin + Double(startY - p.y) * perPixel) * 100).rounded() / 100
+            session.perform(undoable: false, quiet: true) { $0.setOpeningBPM(bpm, carrying: carry, grids: grids) }
         case .master(let origin, let startY, let started):
             if !started {
                 guard abs(value.translation.height) > 2 else { return }
@@ -956,7 +1185,13 @@ struct TimelinePanel: View {
         // Auto Mix on, its transitions are written again where they now lie
         // (AutoMix.swift) - once, here, not on every step of the drag.
         case .moveClip(let id, _):
-            if let before = dragBefore {
+            // ⌥ held as it is let go: not "put it here" but "put it here in
+            // the order" - the other songs make room, and the mixes of the
+            // songs that have new neighbours are written again.
+            if NSEvent.modifierFlags.contains(.option), let before = dragBefore, !session.isLive,
+               let dropped = session.document.clips.first(where: { $0.id == id }).flatMap({ session.document.geometry($0, grids)?.start }) {
+                session.reorderSong(id, toBeat: dropped, from: before)
+            } else if let before = dragBefore {
                 session.remix(session.selection.contains(id) ? session.selection : [id], from: before)
             }
         case .trim(let id, _, true):
@@ -1172,7 +1407,9 @@ struct TimelinePanel: View {
     /// click in its stem rows, never done by expanding a lane.
     @ViewBuilder
     private var canvasMenu: some View {
-        if let point = hoveredPoint {
+        if let hit = hoveredTempo {
+            tempoMenu(hit)
+        } else if let point = hoveredPoint {
             // A point: its value typed in, put back, or taken away.
             Button("Set Value…") { editValue(point) }
             Button("Reset to Normal") {
@@ -1206,6 +1443,11 @@ struct TimelinePanel: View {
                         } label: {
                             if other == kind { Label(other.title, systemImage: "checkmark") } else { Text(other.title) }
                         }
+                    }
+                }
+                Button("Bring the Next Track In at This \(kind.title)") {
+                    if let start = session.section(of: clip.id, atBeat: pointer.beat)?.start {
+                        session.bringNextTrack(into: clip.id, atBeat: start)
                     }
                 }
                 Menu("Section Lines") {
@@ -1278,6 +1520,14 @@ struct TimelinePanel: View {
             }
             Button("Paste at Playhead") { session.paste() }
                 .disabled(!session.canPasteAnything)
+            if !session.isLive {
+                // Its place among the songs: the others make room, and the
+                // mixes with new neighbours are written again (⌥-drag does
+                // the same for any distance).
+                Divider()
+                Button("Move Earlier in the Mix") { session.moveSong(clip.id, by: -1) }
+                Button("Move Later in the Mix") { session.moveSong(clip.id, by: 1) }
+            }
             Divider()
             laneMenu(clip.lane)
             ForEach(ClipSide.allCases, id: \.self) { side in
@@ -1411,6 +1661,44 @@ struct TimelinePanel: View {
             .min { abs(layout.x(Double($0.tempoAnchorBeat)) - x) < abs(layout.x(Double($1.tempoAnchorBeat)) - x) }
     }
 
+    /// The tempo point nearest `x`, within grabbing distance: the one at
+    /// the start of the mix, where it has one, or a clip's.
+    private func tempoHit(near x: CGFloat, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> TempoHit? {
+        let clip = tempoPoint(near: x, layout, snapshot)
+        let toClip = clip.map { abs(layout.x(Double($0.tempoAnchorBeat)) - x) } ?? .infinity
+        let toStart = snapshot.opening == nil ? CGFloat.infinity : abs(layout.x(0) - x)
+        if toStart < 8, toStart <= toClip { return .opening }
+        return clip.map { .clip($0.id) }
+    }
+
+    /// The tempo point whose number is under the pointer.
+    private func tempoLabelHit(at p: CGPoint, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> TempoHit? {
+        guard layout.tempoRect.contains(p) else { return nil }
+        return TimelineDrawing.tempoLabelRects(snapshot, layout)
+            .first { $0.rect.insetBy(dx: -3, dy: -2).contains(p) }
+            .map { $0.clip.map(TempoHit.clip) ?? .opening }
+    }
+
+    /// Whether `p` is on the value tag drawn beside `point` - as the
+    /// drawing places it, a little generously, the text's width being a
+    /// guess here.
+    private func onTag(of point: NodeReadout, _ p: CGPoint, _ layout: TimelineLayout,
+                       _ snapshot: TimelineSnapshot) -> Bool {
+        // Only a point that is still there: one dragged since it was last
+        // pointed at has another value, and its tag another place.
+        guard let clip = snapshot.clips.first(where: { $0.id == point.clip }),
+              clip.automation(point.part).nodes(point.kind).contains(point.node) else { return false }
+        let at = CGPoint(x: layout.x(point.node.beat + Double(clip.anchorBeat)),
+                         y: layout.y(value: point.node.value, kind: point.kind, lane: clip.lane, part: point.part))
+        // The words the tag carries, as the drawing chooses them.
+        let push = point.node.value - AutomationKind.volume.restValue
+        let focusing = snapshot.stemFocus && point.kind == .volume && point.part != nil && push > StemFocus.threshold
+        let words = focusing ? StemFocus.othersLabel(push: push)
+                             : point.kind.readout(point.node.value, onStem: point.part != nil)
+        return TimelineDrawing.nodeTag(at: at, textSize: TimelineDrawing.nodeTagTextSize(words), in: layout.size)
+            .insetBy(dx: -4, dy: -3).contains(p)
+    }
+
     /// The ramp-start diamond nearest `x`, within grabbing distance.
     private func rampHandle(near x: CGFloat, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> ClipDrawItem? {
         func distance(_ clip: ClipDrawItem) -> CGFloat {
@@ -1429,7 +1717,7 @@ struct TimelinePanel: View {
     private func timelineHint(at p: CGPoint, point: NodeReadout?, _ layout: TimelineLayout,
                               _ snapshot: TimelineSnapshot) -> String? {
         if point != nil {
-            return "A dot: drag it up or down (its value shows as you drag), ⇧ keeps it on its beat. Right-click to type a value, reset or delete it. Drag across empty space to select several and move them together."
+            return "A dot: drag it up or down, ⇧ keeps it on its beat. Click the number beside it to type a value; right-click to reset or delete it. Drag across empty space to select several and move them together."
         }
         if p.y < TimelineLayout.rulerHeight { return "The ruler: click or drag to move the playhead. [ and ] jump between mixes." }
         if layout.transitionRect.contains(p) {
@@ -1437,7 +1725,16 @@ struct TimelinePanel: View {
                 ? "A mix: drag it to move it, drag its ends to make it longer or shorter, right-click to change its style or delete it."
                 : "The mixes strip: drag across two overlapping tracks to draw a mix there."
         }
-        if layout.tempoRect.contains(p) { return "The tempo lane: drag a tempo point up or down to change the tempo there." }
+        if layout.tempoRect.contains(p) {
+            switch tempoHit(near: p.x, layout, snapshot) {
+            case .opening:
+                return "The tempo the mix opens at: drag it up or down (⇧ for fine steps), click its number to type a tempo, double-click to match the first track."
+            case .clip:
+                return "A track's tempo point: drag it up or down (⇧ for fine steps), ⌥-drag to move it along, click its number to type a tempo, double-click for the track's own tempo."
+            case nil:
+                return "The tempo lane: drag a point up or down to change the tempo there, or click its number to type it. The point at the very start is the tempo the mix opens at."
+            }
+        }
         if layout.laneEdge(atY: p.y) != nil { return "Drag to make this lane taller or shorter. Double-click to put it back." }
         guard let lane = layout.lane(atY: p.y) else { return nil }
         let part = layout.part(atY: p.y, lane: lane)
@@ -1460,19 +1757,23 @@ struct TimelinePanel: View {
         let edge = min(8, rect.width / 4)
         if p.x - rect.minX < edge || rect.maxX - p.x < edge { return "The track's edge: drag to shorten or lengthen it." }
         if Self.inTitle(p, rect) {
-            return "\(clip.title): drag here to move the track. Double-click for its beatgrid. Right-click for its options."
+            return "\(clip.title): drag here to move the track; hold ⌥ as you let go to put it there in the order - the others make room. Double-click for its beatgrid. Right-click for its options."
         }
         return "Drag across the track to select part of it: Delete chops it out and closes the gap, Mix Selection at the top mixes it, right-click to copy, cut or add effects. ⇧-drag to select a part on a second track."
     }
 
     private func hover(_ phase: HoverPhase, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
         if case .active(let p) = phase { wheel.pointer = p } else { wheel.pointer = nil }
-        guard drag == nil else { return }
+        pointer.layout = layout
+        // While a number is typed the line under the timeline says what it
+        // takes, and nothing the pointer passes over replaces that.
+        guard drag == nil, inlineEdit == nil else { return }
         guard case .active(let p) = phase else {
             hoveredMark = nil
             hoveredClip = nil
             hoveredSection = nil
             hoveredPoint = nil
+            hoveredTempo = nil
             if session.hint != nil { session.hint = nil }
             NSCursor.arrow.set()
             return
@@ -1484,8 +1785,24 @@ struct TimelinePanel: View {
         let overSection = overClip.flatMap { id in snapshot.clips.first { $0.id == id } }?
             .sections.first { beat >= $0.start && beat < $0.end }?.kind
         if hoveredSection != overSection { hoveredSection = overSection }
-        let overPoint = pointHit(at: p, layout, snapshot)
+        // The point under the pointer shows its value in a tag; the tag
+        // stays while the pointer is on it, so it can be reached and clicked.
+        var overPoint = pointHit(at: p, layout, snapshot)
+        var onNumber = false
+        if overPoint == nil, let shown = hoveredPoint, onTag(of: shown, p, layout, snapshot) {
+            overPoint = shown
+            onNumber = true
+        }
         if hoveredPoint != overPoint { hoveredPoint = overPoint }
+        let overLabel = tempoLabelHit(at: p, layout, snapshot)
+        let overTempo = overLabel ?? (layout.tempoRect.contains(p) ? tempoHit(near: p.x, layout, snapshot) : nil)
+        if hoveredTempo != overTempo { hoveredTempo = overTempo }
+        if onNumber || overLabel != nil {
+            let hint = "Click the number to type a value. Right-click for more."
+            if session.hint != hint { session.hint = hint }
+            NSCursor.pointingHand.set()
+            return
+        }
         let hint = timelineHint(at: p, point: overPoint, layout, snapshot)
         if session.hint != hint { session.hint = hint }
         if layout.laneEdge(atY: p.y) != nil {
@@ -1508,7 +1825,7 @@ struct TimelinePanel: View {
             }
             return
         }
-        if layout.tempoRect.contains(p), tempoPoint(near: p.x, layout, snapshot) != nil {
+        if overTempo != nil {
             NSCursor.resizeUpDown.set()
             return
         }
@@ -1546,6 +1863,8 @@ struct TimelinePanel: View {
         guard let text = items.first else { return false }
         let lane = layout.lane(atY: location.y)
         let beat = max(0, layout.beat(location.x))
+        // ⌥ held: exactly where it is let go, not snapped to its mix.
+        let exact = NSEvent.modifierFlags.contains(.option)
         if let id = UUID(uuidString: text) {
             // Several tracks dragged at once - or one of several selected in
             // the library - go in together, in the order the library lists
@@ -1556,9 +1875,9 @@ struct TimelinePanel: View {
                 ids = listed + library.selection.subtracting(listed).sorted { $0.uuidString < $1.uuidString }
             }
             if ids.count > 1 {
-                session.addTracksChained(ids, lane: lane, startBeat: beat)
+                session.addTracksChained(ids, lane: lane, startBeat: beat, exact: exact)
             } else {
-                session.addTrack(id, lane: lane, startBeat: beat)
+                session.addTrack(id, lane: lane, startBeat: beat, exact: exact)
             }
             return true
         }
@@ -1568,7 +1887,7 @@ struct TimelinePanel: View {
         Task {
             guard let located = await AppleMusicSource.shared.locate([songID]).first,
                   located.block == nil, let url = located.url else { return }
-            session.addFile(url, lane: lane, startBeat: beat)
+            session.addFile(url, lane: lane, startBeat: beat, exact: exact)
         }
         return true
     }
@@ -1716,7 +2035,8 @@ struct LaneHeaders: View {
             // In the rows' order, keyed by lane: a header moves with its
             // lane rather than being renamed.
             LaneRowsLayout(expanded: order.map { session.expandedLanes.contains($0) }, stems: session.shownStems.count,
-                           scales: order.map { session.laneScales[$0] ?? 1 }) {
+                           scales: order.map { session.laneScales[$0] ?? 1 },
+                           collapsed: order.map { session.collapsedLanes.contains($0) }) {
                 ForEach(order, id: \.self) { lane in
                     laneHeader(lane)
                 }
@@ -1725,7 +2045,7 @@ struct LaneHeaders: View {
             // The scroll bar and its divider, under the timeline.
             Color.clear.frame(height: TimelineScrollbar.height + 1)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(AppTheme.panel)
     }
 
     /// Under the last lane: another lane, up to six, or one fewer. Both
@@ -1772,48 +2092,125 @@ struct LaneHeaders: View {
         return "Remove the bottom lane, Lane \(LaneStyle.number(bottom))"
     }
 
+    /// The top of a lane's header: its name, mute, solo and the button that
+    /// opens its stems, and its two knobs.
+    private func laneTop(_ lane: Int, _ state: LaneSettings, expanded: Bool) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 3) {
+                    LaneFoldButton(folded: false) { session.setLaneCollapsed(lane, true) }
+                        .help("Fold lane \(LaneStyle.number(lane)) away to a strip - its clips play on, and the other lanes get the room")
+                    Text("Lane \(LaneStyle.number(lane))")
+                        .font(.callout.weight(.semibold))
+                    // The playhead is the engine's frame counter, which
+                    // nothing observes, so the mark polls it - and is
+                    // handed a plain Bool, since a TimelineView's child
+                    // only redraws when its inputs change.
+                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                        LanePlayMark(on: session.isPlaying && session.document.soundingLanes(
+                            atBeat: session.playheadBeat(), grids: session.grids, laneMask: session.laneMask
+                        ).contains(lane), color: LaneStyle.color(lane, session.document.lanes))
+                    }
+                }
+                HStack(spacing: 4) {
+                    LaneToggle(title: "M", on: state.muted, tint: .yellow) { session.toggleLaneMute(lane) }
+                        .help("Mute lane \(LaneStyle.number(lane))")
+                    LaneToggle(title: "S", on: state.solo, tint: .green) { session.toggleLaneSolo(lane) }
+                        .help("Solo lane \(LaneStyle.number(lane))")
+                    LaneExpandButton(on: expanded) { session.setLaneExpanded(lane, !expanded) }
+                        .help(expanded ? "Fold the stems of lane \(LaneStyle.number(lane)) away"
+                                       : "Show the stems of lane \(LaneStyle.number(lane))'s clips - drums, bass, vocals and the rest, each a row with its own level, mute and automation. Songs never separated are separated now.")
+                }
+            }
+            Spacer(minLength: 4)
+            // Keyed by lane, like the rest of the header: in the live set
+            // a lane's knobs move with its row.
+            HStack(spacing: 2) {
+                ForEach(0..<LaneKnobMath.knobsPerLane, id: \.self) { knob in
+                    let slot = LaneKnobMath.slot(lane: lane, knob: knob)
+                    // Lit only while the timeline still shows its curves: another
+                    // tool picked in the bar lets go of it.
+                    LaneKnob(slot: slot, selected: session.selectedKnob == .lane(slot: slot) && session.tool != .clips) { function in
+                        session.pickKnob(slot: slot, function: function)
+                    }
+                }
+            }
+            .padding(.trailing, 6)
+        }
+    }
+
+    /// A lane's stem knobs: the level of its drums, bass, vocals and the
+    /// rest, for every clip on the lane. Picking one shows that stem's row
+    /// under the lane's clips, where its level is drawn.
+    private func stemKnobs(_ lane: Int, _ state: LaneSettings) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Stem.allCases, id: \.self) { stem in
+                StemKnob(lane: lane, stem: stem, dB: state.stemGain(stem),
+                         selected: session.selectedKnob == .stem(lane: lane, stem) && session.tool == .clips
+                             && session.expandedLanes.contains(lane),
+                         focus: session.stemFocus,
+                         onPick: { session.pickStemKnob(lane: lane, stem) },
+                         onBegin: { session.beginGesture() },
+                         onChange: { session.setStemGain(lane, stem, dB: $0) },
+                         onEnd: { session.endStemGain() })
+            }
+        }
+    }
+
     /// One lane's header: its colour down the whole edge, its name and
     /// switches, its knobs, and in an expanded lane its stems' names, at
     /// their rows.
+    /// A folded lane's header: one line - the button that opens it again,
+    /// its name, and mute and solo, which a folded lane still needs.
+    private func foldedHeader(_ lane: Int, _ state: LaneSettings) -> some View {
+        HStack(spacing: 4) {
+            LaneFoldButton(folded: true) { session.setLaneCollapsed(lane, false) }
+                .help("Open lane \(LaneStyle.number(lane)) again")
+            Text("Lane \(LaneStyle.number(lane))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                LanePlayMark(on: session.isPlaying && session.document.soundingLanes(
+                    atBeat: session.playheadBeat(), grids: session.grids, laneMask: session.laneMask
+                ).contains(lane), color: LaneStyle.color(lane, session.document.lanes))
+            }
+            Spacer(minLength: 4)
+            LaneToggle(title: "M", on: state.muted, tint: .yellow, compact: true) { session.toggleLaneMute(lane) }
+                .help("Mute lane \(LaneStyle.number(lane))")
+            LaneToggle(title: "S", on: state.solo, tint: .green, compact: true) { session.toggleLaneSolo(lane) }
+                .help("Solo lane \(LaneStyle.number(lane))")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .leading) {
+            LaneColorButton(session: session, lane: lane)
+        }
+    }
+
     @ViewBuilder
     private func laneHeader(_ lane: Int) -> some View {
         let state = session.document.lanes[lane]
+        if session.collapsedLanes.contains(lane) {
+            foldedHeader(lane, state)
+        } else {
+            openHeader(lane, state)
+        }
+    }
+
+    @ViewBuilder
+    private func openHeader(_ lane: Int, _ state: LaneSettings) -> some View {
         let expanded = session.expandedLanes.contains(lane)
         LaneRowLayout(expanded: expanded, stems: session.shownStems.count, stemScale: session.stemScale) {
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 3) {
-                        Text("Lane \(LaneStyle.number(lane))")
-                            .font(.callout.weight(.semibold))
-                        // The playhead is the engine's frame counter, which
-                        // nothing observes, so the mark polls it - and is
-                        // handed a plain Bool, since a TimelineView's child
-                        // only redraws when its inputs change.
-                        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                            LanePlayMark(on: session.isPlaying && session.document.soundingLanes(
-                                atBeat: session.playheadBeat(), grids: session.grids, laneMask: session.laneMask
-                            ).contains(lane), color: LaneStyle.color(lane, session.document.lanes))
-                        }
-                    }
-                    HStack(spacing: 4) {
-                        LaneToggle(title: "M", on: state.muted, tint: .yellow) { session.toggleLaneMute(lane) }
-                            .help("Mute lane \(LaneStyle.number(lane))")
-                        LaneToggle(title: "S", on: state.solo, tint: .green) { session.toggleLaneSolo(lane) }
-                            .help("Solo lane \(LaneStyle.number(lane))")
-                        LaneExpandButton(on: expanded) { session.setLaneExpanded(lane, !expanded) }
-                            .help(expanded ? "Fold the stems of lane \(LaneStyle.number(lane)) away"
-                                           : "Show the stems of lane \(LaneStyle.number(lane))'s clips - drums, bass, vocals and the rest, each a row with its own level, mute and automation. Songs never separated are separated now.")
-                    }
+            // The stems' level knobs under the lane's own, where the lane
+            // is tall enough for both rows.
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 5) {
+                    laneTop(lane, state, expanded: expanded)
+                    stemKnobs(lane, state)
                 }
-                Spacer(minLength: 4)
-                // Keyed by lane, like the rest of the header: in the live set
-                // a lane's knobs move with its row.
-                HStack(spacing: 2) {
-                    ForEach(0..<LaneKnobMath.knobsPerLane, id: \.self) { knob in
-                        LaneKnob(slot: LaneKnobMath.slot(lane: lane, knob: knob))
-                    }
-                }
-                .padding(.trailing, 6)
+                laneTop(lane, state, expanded: expanded)
             }
             .padding(.leading, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -1859,13 +2256,16 @@ struct LaneRowsLayout: Layout {
     var stems = Stem.allCases.count
     /// Each lane's own size, in the rows' order.
     var scales: [Double] = []
+    /// Which lanes are folded away, in the rows' order.
+    var collapsed: [Bool] = []
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions()
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded, stems: stems, scales: scales)
+        let heights = LaneGeometry.heights(total: Double(bounds.height), expanded: expanded, stems: stems,
+                                           scales: scales, collapsed: collapsed)
         var y = bounds.minY
         for (index, subview) in subviews.enumerated() where index < heights.count {
             let height = CGFloat(heights[index])
@@ -1899,6 +2299,27 @@ struct LaneRowLayout: Layout {
             subview.place(at: CGPoint(x: bounds.minX, y: bounds.minY + clip + CGFloat(index) * stem),
                           proposal: ProposedViewSize(width: bounds.width, height: stem))
         }
+    }
+}
+
+/// Folds a lane away to a strip, or opens it again: the triangle before
+/// its name.
+struct LaneFoldButton: View {
+    let folded: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            // Not the stems' chevron beside it: two arrows closing, or
+            // opening again.
+            Image(systemName: folded ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+                .font(.system(size: 8, weight: .bold))
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel(folded ? "Open lane" : "Fold lane")
     }
 }
 
@@ -2031,7 +2452,7 @@ struct LaneColorButton: View {
         _ = colorScheme
         var background: String?
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
-            if let color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) {
+            if let color = AppTheme.groundColor.usingColorSpace(.sRGB) {
                 let value = { (component: CGFloat) in Int((component * 255).rounded()) }
                 background = String(format: "%02X%02X%02X", value(color.redComponent), value(color.greenComponent),
                                     value(color.blueComponent))
@@ -2065,4 +2486,38 @@ struct LaneToggle: View {
 /// writing it on every move of the mouse redraws nothing.
 final class PointerBeat {
     var beat: Double = 0
+    /// The timeline as it was last laid out under the pointer: what the
+    /// context menu's Set Value… and Set Tempo… place their field by.
+    var layout: TimelineLayout?
+}
+
+/// The field a number is typed into where it stands on the timeline: the
+/// size and look of the tag it covers. Return sets, Escape leaves, and
+/// losing the keyboard - a click elsewhere - sets as well.
+struct InlineNumberField: View {
+    @Binding var text: String
+    let accent: Color
+    let onSubmit: () -> Void
+    /// The keyboard went elsewhere - a click outside the field.
+    let onLeave: () -> Void
+    let onCancel: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.92)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(accent, lineWidth: 1.5))
+            .focused($focused)
+            .onSubmit(onSubmit)
+            .onExitCommand(perform: onCancel)
+            // A turn of the run loop later: a field asked for the keyboard
+            // in the update that creates it does not always get it.
+            .onAppear { DispatchQueue.main.async { focused = true } }
+            .onChange(of: focused) { _, has in if !has { onLeave() } }
+    }
 }

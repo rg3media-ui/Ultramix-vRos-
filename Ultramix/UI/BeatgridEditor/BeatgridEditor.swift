@@ -124,7 +124,7 @@ struct BeatgridEditor: View {
                 }
                 .scrollIndicators(.automatic)
                 .frame(width: 270)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(AppTheme.panel)
                 Divider()
                 VStack(spacing: 0) {
                     waveToolbar(bpm: bpm, first: first, grid: grid)
@@ -684,6 +684,10 @@ struct BeatgridEditor: View {
     /// window, and an editor that quietly took it away would be the one
     /// place where it did not.
     private func key(_ press: KeyPress, track: Track, grid: SourceGrid) -> KeyPress.Result {
+        // The tempo's field is inside the pane: while it is typed into, a
+        // digit is a digit. Without this "130" set cue 1 and cue 3 and left
+        // a nought in the field.
+        if NSApp.keyWindow?.firstResponder is NSText { return .ignored }
         // Folded away it may still hold the focus - it was just pressed E in.
         // Then only E (back) and Space (the mix) mean anything: a cue set
         // with 3 in a pane nobody can see would be a mark set by accident.

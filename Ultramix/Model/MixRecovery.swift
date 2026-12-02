@@ -51,7 +51,7 @@ nonisolated struct MixRecovery: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         guard try c.decode(String.self, forKey: .format) == Self.format else {
-            throw EditError("This is not an Ultramix autosave.")
+            throw EditError("This is not a Legacy Mix autosave.")
         }
         original = try c.decodeIfPresent(String.self, forKey: .original)
         savedAt = try c.decodeIfPresent(Double.self, forKey: .savedAt) ?? 0

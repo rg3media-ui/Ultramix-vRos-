@@ -18,7 +18,7 @@ nonisolated enum BeatAlgorithm: String, CaseIterable, Identifiable, Codable, Sen
 
     var title: String {
         switch self {
-        case .ultramix: "Ultramix"
+        case .ultramix: "Legacy Mix"
         case .beatThis: "Beat This!"
         }
     }

@@ -28,7 +28,7 @@ struct WorkspacePicker: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Choose a Working Directory")
                         .font(.title2.weight(.semibold))
-                    Text("Ultramix keeps everything for your mixes in one folder – the library, copies of the songs, the mixes, the bounces and the audio cache. It can live on an external drive.")
+                    Text("Legacy Mix keeps everything for your mixes in one folder – the library, copies of the songs, the mixes, the bounces and the audio cache. It can live on an external drive.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -70,7 +70,7 @@ struct WorkspacePicker: View {
         .padding(28)
         .frame(maxWidth: 660)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Ultramix")
+        .navigationTitle("Legacy Mix")
         .onAppear {
             store.refreshAvailability()
             selection = store.recents.first { store.available.contains($0.id) }?.id
@@ -81,7 +81,7 @@ struct WorkspacePicker: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
             store.refreshAvailability()
         }
-        .alert("Ultramix", isPresented: Binding(
+        .alert("Legacy Mix", isPresented: Binding(
             get: { model.message != nil },
             set: { if !$0 { model.message = nil } }
         )) {

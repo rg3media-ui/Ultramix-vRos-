@@ -76,7 +76,7 @@ struct AppleMusicTable: View {
                     .monospacedDigit()
                     // Music's own figure, until Ultramix has measured it.
                     .foregroundStyle(row.track?.bpm != nil ? Color.primary : Color.secondary)
-                    .help(row.track?.bpm != nil ? "Measured by Ultramix" : row.bpm != nil ? "As set in Music" : "")
+                    .help(row.track?.bpm != nil ? "Measured by Legacy Mix" : row.bpm != nil ? "As set in Music" : "")
             }
             .width(58)
             TableColumn("Time", value: \.song.seconds) { row in

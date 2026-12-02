@@ -124,7 +124,7 @@ struct SourceTree: View {
     }
 
     private var libraryLabel: some View {
-        Label("Ultramix Library", systemImage: "music.note.house")
+        Label("Legacy Mix Library", systemImage: "music.note.house")
             .tag(LibrarySource.library)
             .dropDestination(for: String.self) { items, _ in
                 let ids = items.compactMap(AppleMusicDrag.id).flatMap(actions.draggedSongs)
@@ -135,7 +135,7 @@ struct SourceTree: View {
             .contextMenu {
                 newItems(in: nil)
             }
-            .help("Ultramix's own library. Drop songs from Apple Music here to import them; right-click for a new crate.")
+            .help("Legacy Mix's own library. Drop songs from Apple Music here to import them; right-click for a new crate.")
     }
 
     private func crateRow(_ node: CrateNode) -> some View {
@@ -204,7 +204,7 @@ struct SourceTree: View {
                             .foregroundStyle(.secondary)
                     }
                     if seconds >= 10 {
-                        Text("The Music app may be busy with its library - updating or syncing it. Ultramix waits for it.")
+                        Text("The Music app may be busy with its library - updating or syncing it. Legacy Mix waits for it.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -213,7 +213,7 @@ struct SourceTree: View {
             }
         case .denied:
             VStack(alignment: .leading, spacing: 4) {
-                Text("Ultramix may not read the Music library. Allow it in System Settings › Privacy & Security › Media & Apple Music, then try again.")
+                Text("Legacy Mix may not read the Music library. Allow it in System Settings › Privacy & Security › Media & Apple Music, then try again.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

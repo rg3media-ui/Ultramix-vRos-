@@ -42,7 +42,7 @@ nonisolated struct AppleMusicSong: Identifiable, Sendable, Hashable {
             switch self {
             case .protected: "Protected by Apple Music (DRM) – its audio cannot be read"
             case .cloudOnly: "Only in the cloud – download it in Music first"
-            case .notAudio: "Not a file type Ultramix can read"
+            case .notAudio: "Not a file type Legacy Mix can read"
             case .missing: "The file is missing – Music cannot find it either"
             }
         }

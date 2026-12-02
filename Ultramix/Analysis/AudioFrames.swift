@@ -122,7 +122,7 @@ nonisolated enum AudioCacheError: Error, LocalizedError {
         switch self {
         case .unreadable(let name): "\(name) could not be opened."
         case .corrupt(let name): "The cached audio for \(name) is damaged."
-        case .undecodable(let name): "\(name) is not an audio file Ultramix can read."
+        case .undecodable(let name): "\(name) is not an audio file Legacy Mix can read."
         }
     }
 }

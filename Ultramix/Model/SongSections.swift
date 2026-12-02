@@ -47,23 +47,24 @@ nonisolated enum SectionKind: String, Codable, CaseIterable, Sendable, Identifia
     }
 
     /// The colour it is drawn in, the same on every lane: a chorus is told
-    /// by its colour before its name is read. Mid-tones, so white type
-    /// reads on all of them.
+    /// by its colour before its name is read. Vivid, for a dark ground -
+    /// the waveform of the section is drawn in it. Intro and outro share
+    /// one, as the two ends of a song; what sings is warm or green, what
+    /// only plays is blue-green, tension is orange and its release violet.
     var hex: String {
         switch self {
-        case .intro: "5E6B7A"
-        case .outro: "5E6B7A"
-        case .verse: "3F7FBF"
-        case .preChorus: "2F9E9A"
-        case .chorus: "D4504C"
-        case .postChorus: "C2578F"
-        case .bridge: "8662C7"
-        case .instrumental: "4F9A5B"
-        case .buildup: "D08A2B"
-        case .drop: "D4504C"
-        case .breakdown: "6C74C9"
-        case .breakFill: "7C8794"
-        case .groove: "4F9A5B"
+        case .intro, .outro: "2E86FF"
+        case .verse: "12B886"
+        case .preChorus: "F2A20C"
+        case .chorus: "F2466F"
+        case .postChorus: "D453E0"
+        case .bridge: "A47CF3"
+        case .instrumental: "24B4DC"
+        case .buildup: "FA7B1F"
+        case .drop: "7559FF"
+        case .breakdown: "B3A57A"
+        case .breakFill: "8496AB"
+        case .groove: "12C4B5"
         }
     }
 }

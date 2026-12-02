@@ -22,7 +22,11 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
     /// The engine and the knobs are built for the most a mix can have; the
     /// lanes a mix actually has are `MixDocument.lanes`.
     static let maxLanes = 6
+    /// The fewest lanes a mix keeps: a mix needs one to come in on.
     static let defaultLanes = 2
+    /// How many a new mix opens with: two to mix on and two for whatever
+    /// goes over them, each folded away when it is not needed.
+    static let newMixLanes = 4
     static let beatsPerBar = 4
     /// Shortest a trim may leave a clip. Shorter than this and the clip is
     /// too narrow to grab to make it longer again.

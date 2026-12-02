@@ -178,7 +178,7 @@ nonisolated extension MixDocument {
         }
         let outgoing = clips[last.index]
         let bar = Clip.beatsPerBar
-        let lanes = (1...laneCount).map { (outgoing.lane + $0) % laneCount }
+        let lanes = Self.lanesAfter(outgoing.lane, count: laneCount)
 
         if beatmix == .noTransition {
             var clip = draft.applied(to: Clip(trackID: trackID, lane: lanes[0], anchorBeat: 0))
@@ -366,7 +366,7 @@ nonisolated extension MixDocument {
         var result = self
         try result.trimClip(outgoing.id, edge: .end, to: Double(end), grids: lookup)
         try result.nudgeClips(followers, byBeats: shift, grids: lookup)
-        let lanes = (1..<laneCount).map { (outgoing.lane + $0) % laneCount }
+        let lanes = Array(Self.lanesAfter(outgoing.lane, count: laneCount).dropLast())
         guard let lane = lanes.first(where: { candidate in
             clip.lane = candidate
             return result.fits(clip, lookup)

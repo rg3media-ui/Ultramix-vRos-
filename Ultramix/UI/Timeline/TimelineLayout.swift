@@ -107,6 +107,9 @@ struct TimelineLayout {
     /// Which stems an expanded lane has a row for, top to bottom: all four,
     /// or the ones switched on in the bar above the ruler. Never empty.
     var stems: [Stem] = Stem.allCases
+    /// The lanes folded away to a strip (LaneGeometry.collapsedLane). None
+    /// of them is expanded.
+    var collapsed: Set<Int> = []
     /// Each lane's own size, by lane, set by dragging its lower edge
     /// (LaneGeometry); 1 where none is set.
     var laneScales: [Int: Double] = [:]
@@ -126,10 +129,13 @@ struct TimelineLayout {
     /// The lanes' sizes in row order, for LaneGeometry.
     var scalesInOrder: [Double] { laneOrder.map { laneScales[$0] ?? 1 } }
 
+    /// Which rows are folded away, in row order, for LaneGeometry.
+    var collapsedInOrder: [Bool] { laneOrder.map { collapsed.contains($0) } }
+
     /// Each row's height, top to bottom.
     private var heights: [CGFloat] {
         LaneGeometry.heights(total: lanesHeight, expanded: laneOrder.map { expanded.contains($0) },
-                             stems: stems.count, scales: scalesInOrder)
+                             stems: stems.count, scales: scalesInOrder, collapsed: collapsedInOrder)
             .map { CGFloat($0) }
     }
 
@@ -137,7 +143,8 @@ struct TimelineLayout {
     /// drag that sizes it. Only the band under the clips - they are inset
     /// from their lane - so a clip is never taken for an edge.
     func laneEdge(atY y: CGFloat) -> Int? {
-        laneOrder.first { abs(laneRect($0).maxY - y) <= 3 }
+        // A folded lane has no size to drag.
+        laneOrder.first { !collapsed.contains($0) && abs(laneRect($0).maxY - y) <= 3 }
     }
 
     var transitionRect: CGRect {
@@ -213,7 +220,8 @@ struct TimelineLayout {
 
     /// A clip's box in its lane.
     func rect(for geometry: ClipGeometry, lane: Int) -> CGRect {
-        let box = laneRect(lane).insetBy(dx: 0, dy: 5)
+        // A folded lane is little more than its clips' names: less margin.
+        let box = laneRect(lane).insetBy(dx: 0, dy: collapsed.contains(lane) ? 2 : 5)
         return CGRect(x: x(geometry.start), y: box.minY,
                       width: CGFloat(geometry.length * pixelsPerBeat), height: box.height)
     }
@@ -223,7 +231,7 @@ struct TimelineLayout {
     /// Where a row's automation values run: the row, less a margin - a
     /// smaller one in a stem's thin row.
     private func valueBox(_ lane: Int, _ part: Stem?) -> CGRect {
-        rowRect(lane, part: part).insetBy(dx: 0, dy: part == nil ? 10 : 3)
+        rowRect(lane, part: part).insetBy(dx: 0, dy: part != nil || collapsed.contains(lane) ? 3 : 10)
     }
 
     func y(value: Double, kind: AutomationKind, lane: Int, part: Stem? = nil) -> CGFloat {

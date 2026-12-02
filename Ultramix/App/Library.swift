@@ -1230,7 +1230,7 @@ final class Library {
     /// directory. No bookmark of either kind - neither carries meaning on
     /// another Mac, and both carry a path from this one into the file.
     func reference(for id: UUID) -> TrackReference? {
-        track(id).map { TrackReference(id: $0.id, path: $0.path) }
+        track(id).map { TrackReference(id: $0.id, path: $0.path, grid: grid(for: $0.id).map(GridStamp.init)) }
     }
 
     // MARK: - Beatgrid corrections
@@ -1742,7 +1742,16 @@ final class Library {
         serve(id, result.audio)
         if let waveform = result.waveform { waveforms[id] = waveform }
         if let profile = result.loudness { loudness[id] = profile }
-        if let analysis = result.analysis { tracks[j].analysis = analysis }
+        if let analysis = result.analysis {
+            // A grid that came out differently - a newer analyser, at launch
+            // - is another grid: markers pinned to the old one's beats would
+            // pin the wrong lines (as Analyse Again clears them).
+            if let old = tracks[j].analysis,
+               old.bpm != analysis.bpm || abs(old.firstBeatSeconds - analysis.firstBeatSeconds) > 1e-6 {
+                tracks[j].warp = []
+            }
+            tracks[j].analysis = analysis
+        }
         if let key = result.key { tracks[j].key = key }
         if let title = tags.title { tracks[j].title = title }
         if let artist = tags.artist { tracks[j].artist = artist }

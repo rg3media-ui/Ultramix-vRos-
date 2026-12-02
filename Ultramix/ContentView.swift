@@ -106,7 +106,7 @@ struct ContentView: View {
         .sheet(isPresented: $session.showBounce) {
             BounceSheet(session: session)
         }
-        .alert("Ultramix", isPresented: Binding(
+        .alert("Legacy Mix", isPresented: Binding(
             get: { session.message != nil || library.lastError != nil || library.notice != nil },
             set: { if !$0 { session.message = nil; library.lastError = nil; library.notice = nil } }
         )) {

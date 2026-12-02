@@ -37,7 +37,7 @@ nonisolated enum ID3Tag {
             version = bytes[3]
             let flags = bytes[5]
             guard version == 3 || version == 4 else {
-                throw TagError.unsupported("ID3v2.\(version) tags are not written by Ultramix")
+                throw TagError.unsupported("ID3v2.\(version) tags are not written by Legacy Mix")
             }
             guard flags & 0xF0 == 0 else {
                 throw TagError.unsupported("the tag is unsynchronised or has an extended header")
@@ -104,7 +104,7 @@ nonisolated enum ID3Tag {
             if bytes[offset] == 0 { break }
             let id = String(decoding: bytes[offset..<offset + 4], as: UTF8.self)
             guard id.count == 4, id.allSatisfy({ $0.isUppercase || $0.isNumber }) else {
-                throw TagError.unsupported("the tag holds a frame Ultramix cannot read")
+                throw TagError.unsupported("the tag holds a frame Legacy Mix cannot read")
             }
             let size: Int
             if version == 4 {

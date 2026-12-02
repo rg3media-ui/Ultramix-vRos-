@@ -119,7 +119,7 @@ struct TimelineBar: View {
                 Text(compact ? "Auto" : "Auto Mix").fixedSize()
             }
             .toggleStyle(.button)
-            .tip("Auto Mix on: drop a track over the end of another and the mix is written there at once, and follows the track when you move it. The menu beside it picks the style and length.", session)
+            .tip("Auto Mix on: drop a track over another and it snaps to where its mix begins, the mix is written there at once, and follows the track when you move it. The menu beside it picks the style and length.", session)
             .accessibilityLabel("Auto Mix")
             autoMixMenu(compact: compact)
 
@@ -157,13 +157,15 @@ struct TimelineBar: View {
     }
 
     /// The Auto Mix dropdown. With part of a track selected it leads with
-    /// mixing that part: pick a style and it is written there at once, at
-    /// the duration chosen below it - pick another to replace it. Under that,
-    /// what a dropped track gets.
+    /// mixing that part: pick a style and it is written at once - at the
+    /// track's ending, at the length chosen below it, unless told to keep to
+    /// the selection. With a whole track selected it leads with mixing that
+    /// track's ending, one click. Under that, what a dropped track gets.
     @ViewBuilder
     private func autoMixMenu(compact: Bool) -> some View {
         let selected = session.activeRanges
         let beats = selected.last.map { Int($0.length) } ?? 0
+        let tracks = session.selection.count
         Menu {
             if !selected.isEmpty {
                 Section(selected.count > 1 ? "Mix the Selected Parts - click a style to apply"
@@ -175,11 +177,25 @@ struct TimelineBar: View {
                         }
                     }
                 }
-                Section("Duration") {
+                Section("Length") {
                     ForEach([0] + AutoMix.lengths.filter { $0 > 0 }, id: \.self) { length in
-                        Toggle(length == 0 ? "As Selected" : "\(length) Beats from the Selection's Start", isOn: Binding(
+                        Toggle(length == 0 ? "As Selected" : "\(length) Beats", isOn: Binding(
                             get: { session.selectionMixBeats == length },
                             set: { if $0 { session.selectionMixBeats = length } }))
+                    }
+                }
+                Section("Where a Length Goes") {
+                    Toggle("At the End of the Track", isOn: Binding(
+                        get: { session.selectionMixAtEnd }, set: { if $0 { session.selectionMixAtEnd = true } }))
+                    Toggle("From the Selection's Start", isOn: Binding(
+                        get: { !session.selectionMixAtEnd }, set: { if $0 { session.selectionMixAtEnd = false } }))
+                }
+                .disabled(session.selectionMixBeats == 0)
+                Divider()
+            } else if tracks > 0 {
+                Section("Mix the Selected \(tracks == 1 ? "Track's Ending" : "Tracks' Endings") (\(AutoMix.lengthTitle(session.autoMixBeats))) - click a style") {
+                    ForEach(TransitionStyle.allCases) { style in
+                        Button(style.title) { session.mixSelectedEndings(style) }
                     }
                 }
                 Divider()
@@ -196,6 +212,21 @@ struct TimelineBar: View {
                         get: { session.autoMixStyle == style }, set: { if $0 { session.autoMixStyle = style } }))
                 }
             }
+            Section("Vocals Out and Vocals + Drums Out") {
+                Toggle("Soft Ending (Fade the Last Bars, No Hard Cut)", isOn: Binding(
+                    get: { session.softEnding }, set: { session.softEnding = $0 }))
+            }
+            Section("When Several Tracks Are Dropped Together") {
+                Toggle("Plan Each Mix (Length From Intro and Outro, Style to Fit the Pair)", isOn: Binding(
+                    get: { session.smartMix }, set: { session.smartMix = $0 }))
+                Toggle("Put Them in Order by Tempo and Key", isOn: Binding(
+                    get: { session.arrangeDrop }, set: { session.arrangeDrop = $0 }))
+                    .disabled(!session.smartMix)
+            }
+            Section("Tempo") {
+                Toggle("Change Tempo Inside the Mix (Each Song Keeps Its Own)", isOn: Binding(
+                    get: { session.tempoInMix }, set: { session.tempoInMix = $0 }))
+            }
         } label: {
             if !selected.isEmpty {
                 // Lit up while a part is selected: this is where it is mixed.
@@ -203,14 +234,15 @@ struct TimelineBar: View {
                     .foregroundStyle(Color.accentColor)
                     .fontWeight(.semibold)
             } else {
-                Text(compact ? "" : "\(session.autoMixStyle.title)\(session.autoMixBeats > 0 ? " · \(session.autoMixBeats)" : "")")
+                let length = AutoMix.lengthShort(session.autoMixBeats)
+                Text(compact ? "" : "\(session.autoMixStyle.title)\(length.isEmpty ? "" : " · \(length)")")
             }
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .tip(selected.isEmpty
-             ? "The mix Auto Mix writes when you drop a track - its style and length. Select part of a track first (drag across it) and this menu mixes that part instead."
-             : "Pick a style here and it is written on the part you selected - over two tracks if the part covers both. The selection stays, so you can try another style straight away.", session)
+             ? "The mix Auto Mix writes when you drop a track - its style and length. A dropped track snaps to where its mix begins; hold ⌥ to drop it exactly where you let go. Select a track and this menu mixes its ending in one click; select part of a track (drag across it) and it mixes that."
+             : "Pick a style here and it is written at the ending of the track you selected part of, at the length chosen below - or exactly on the part, with As Selected. The selection stays, so you can try another style straight away.", session)
     }
 
     static func periodTitle(_ beats: Double) -> String {

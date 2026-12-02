@@ -133,9 +133,10 @@ nonisolated extension MixDocument {
 
     /// Places a track on the timeline and returns the new clip's id.
     ///
-    /// With no position given, the clip goes on the lane after the one used
-    /// last, overlapping the end of the mix by `defaultOverlapBeats`, so
-    /// three tracks added in a row already form a chain.
+    /// With no position given, the clip goes on another lane than the one
+    /// used last (`lanesAfter`), overlapping the end of the mix by
+    /// `defaultOverlapBeats`, so three tracks added in a row already form a
+    /// chain.
     ///
     /// - Parameters:
     ///   - startBeat: where the clip's left edge should go, before snapping.
@@ -157,8 +158,7 @@ nonisolated extension MixDocument {
         if let lane {
             lanes = [lane]
         } else {
-            let last = clips.last?.lane ?? -1
-            lanes = (1...laneCount).map { (last + $0) % laneCount }
+            lanes = Self.lanesAfter(clips.last?.lane, count: laneCount)
         }
         let start = startBeat ?? max(0, endBeat(lookup) - Self.defaultOverlapBeats)
 
@@ -189,6 +189,20 @@ nonisolated extension MixDocument {
             }
         }
         throw EditError("There is no room for the track there.")
+    }
+
+    /// The lanes a track added by itself is tried on, in order, after one
+    /// on `lane`. Up to three lanes: the next one round, as it always was -
+    /// A, B, C and A again - which is also what a live set's rows are built
+    /// on. With four or more: the others from the top, then that lane again,
+    /// so a mix still goes back and forth between the top two - A, B, A, B -
+    /// and the lanes under them stay free for what is put there by hand,
+    /// used only where the top ones have no room. With nothing in the mix,
+    /// from the top.
+    static func lanesAfter(_ lane: Int?, count: Int) -> [Int] {
+        guard let lane, (0..<count).contains(lane) else { return Array(0..<max(count, 1)) }
+        if count <= 3 { return (1...count).map { (lane + $0) % count } }
+        return (0..<count).filter { $0 != lane } + [lane]
     }
 
     /// Removes clips, and with each the automation drawn on it - which is
@@ -482,6 +496,54 @@ nonisolated extension MixDocument {
     mutating func setTargetBPM(_ id: UUID, _ bpm: Double?) {
         guard let i = index(of: id) else { return }
         clips[i].targetBPM = bpm.map { min(max($0, TempoMap.bpmRange.lowerBound), TempoMap.bpmRange.upperBound) }
+    }
+
+    // The opening tempo. The map starts at `projectBPM` on beat 0 and runs
+    // from there into the first clip's tempo point, which sits at that
+    // clip's bar one - often well into the mix. So the start of the lane
+    // was a line with nothing on it to take hold of: the first point was
+    // somewhere to the right, and the tempo before it was whatever the first
+    // track had set. The start has a point of its own now (the timeline
+    // draws it on beat 0), and these are what it does.
+
+    /// The clip whose tempo point comes first; of two on one beat the one
+    /// added later, which is the one the tempo map hears.
+    func firstTempoClip() -> Int? {
+        guard !clips.isEmpty else { return nil }
+        var best = 0
+        for i in clips.indices.dropFirst() where clips[i].tempoAnchorBeat <= clips[best].tempoAnchorBeat { best = i }
+        return best
+    }
+
+    /// The start of the mix has a tempo point of its own: there are clips,
+    /// and none has its tempo point on beat 0 - that one would be the
+    /// opening tempo itself, and is dragged as any other.
+    var hasOpeningPoint: Bool { !clips.isEmpty && !clips.contains { $0.tempoAnchorBeat <= 0 } }
+
+    /// The tempo of the first tempo point, as the map plays it.
+    func firstPointBPM(_ grids: GridLookup) -> Double? {
+        guard let i = firstTempoClip(), let grid = grids(clips[i].trackID) else { return nil }
+        return clips[i].targetBPM ?? grid.bpm
+    }
+
+    /// The mix opens at one tempo: the start and the first tempo point say
+    /// the same, so nothing ramps between them.
+    func opensFlat(_ grids: GridLookup) -> Bool {
+        guard let first = firstPointBPM(grids) else { return true }
+        return abs(min(max(first, TempoMap.bpmRange.lowerBound), TempoMap.bpmRange.upperBound) - projectBPM) < 0.005
+    }
+
+    /// Sets the tempo the mix opens at. With `carrying` the first tempo
+    /// point goes with it, so an opening that was flat stays flat - the
+    /// first song at 130 instead of 125 is one drag, not a ramp to tidy up
+    /// after. A point that lands on its track's own tempo is put back to
+    /// "its own", as a double-click would.
+    mutating func setOpeningBPM(_ bpm: Double, carrying: Bool = false, grids: GridLookup) {
+        guard bpm.isFinite else { return }
+        projectBPM = min(max(bpm, TempoMap.bpmRange.lowerBound), TempoMap.bpmRange.upperBound)
+        guard carrying, let i = firstTempoClip(), clips[i].tempoAnchorBeat > 0,
+              let grid = grids(clips[i].trackID) else { return }
+        clips[i].targetBPM = abs(projectBPM - grid.bpm) < 0.005 ? nil : projectBPM
     }
 
     /// Sets the master tempo, heard at once if it is locked.

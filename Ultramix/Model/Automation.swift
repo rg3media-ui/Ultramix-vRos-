@@ -283,6 +283,20 @@ nonisolated struct LaneSettings: Codable, Sendable, Equatable {
     /// not.
     var mutedStems: Set<Stem> = []
     var soloStems: Set<Stem> = []
+    /// The level of each of the lane's stems, in whole dB, for every clip
+    /// on the lane - the lane header's stem knobs. On top of each clip's
+    /// own stem levels (MixDocument.playedParts). A stem at 0 dB is not in
+    /// here.
+    private(set) var stemGains: [Stem: Double] = [:]
+
+    func stemGain(_ stem: Stem) -> Double { stemGains[stem] ?? 0 }
+
+    /// Held to the clip gain's range and whole dB, as a clip's stem level.
+    mutating func setStemGain(_ stem: Stem, _ dB: Double) {
+        let held = dB.isFinite ? min(max(dB, Clip.gainRange.lowerBound), Clip.gainRange.upperBound).rounded() : 0
+        stemGains[stem] = held == 0 ? nil : held
+    }
+
     /// The lane's colour as "RRGGBB", chosen by the user; nil is the lane's
     /// own colour from `defaultColors`. In the mix rather than on the Mac, so
     /// a mix looks the same wherever it is opened and a change is undoable.
@@ -303,7 +317,7 @@ nonisolated struct LaneSettings: Codable, Sendable, Equatable {
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case muted, solo, mutedStems, soloStems, color }
+    enum CodingKeys: String, CodingKey { case muted, solo, mutedStems, soloStems, color, stemGains }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -315,6 +329,9 @@ nonisolated struct LaneSettings: Codable, Sendable, Equatable {
         // A colour that is not one - hand-edited, or from a later format -
         // falls back to the lane's own rather than failing the whole mix.
         color = try c.decodeIfPresent(String.self, forKey: .color).flatMap(HexColor.normalized)
+        // By name as well; unreadable levels are no levels.
+        let levels = ((try? c.decodeIfPresent([String: Double].self, forKey: .stemGains)) ?? nil) ?? [:]
+        for stem in Stem.allCases { if let dB = levels[stem.name] { setStemGain(stem, dB) } }
     }
 
     /// The stem switches only when one is set, so a mix without them reads
@@ -326,6 +343,9 @@ nonisolated struct LaneSettings: Codable, Sendable, Equatable {
         if !mutedStems.isEmpty { try c.encode(Self.names(mutedStems), forKey: .mutedStems) }
         if !soloStems.isEmpty { try c.encode(Self.names(soloStems), forKey: .soloStems) }
         try c.encodeIfPresent(color, forKey: .color)
+        if !stemGains.isEmpty {
+            try c.encode(Dictionary(uniqueKeysWithValues: stemGains.map { ($0.key.name, $0.value) }), forKey: .stemGains)
+        }
     }
 
     private static func stems(_ names: [String]?) -> Set<Stem> {

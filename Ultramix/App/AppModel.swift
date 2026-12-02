@@ -84,6 +84,10 @@ final class AppModel {
             // A corrected beatgrid or a finished analysis changes what both
             // play.
             library.onTrackChange = { [weak session, weak live] id in
+                // First: a grid that moved takes its clips' anchors along,
+                // so the songs stay where they were put.
+                session?.gridChanged(id)
+                live?.gridChanged(id)
                 session?.rebuild()
                 live?.rebuild()
                 session?.placeAwaited(id)
@@ -124,7 +128,7 @@ final class AppModel {
             tab = .mix
             AppDelegate.session = session
             if !store.remember(url) {
-                session.message = "“\(url.lastPathComponent)” works for now, but Ultramix could not remember it - choose it again after the next launch."
+                session.message = "“\(url.lastPathComponent)” works for now, but Legacy Mix could not remember it - choose it again after the next launch."
             }
             // An autosave left by a session that crashed or lost power is
             // offered back once the window shows the working directory.

@@ -22,8 +22,11 @@ cd "$(dirname "$0")"
 INSTALL=1
 [[ "${1:-}" == "--no-install" ]] && INSTALL=0
 
-APP_NAME="Ultramix"
-VOL_NAME="Ultramix"
+# The app is Legacy Mix; the project, its scheme and its bundle identifier
+# keep the name it was built under.
+APP_NAME="Legacy Mix"
+VOL_NAME="Legacy Mix"
+SCHEME="Ultramix"
 BUILD_DIR="$PWD/build"
 RELEASE_DIR="$BUILD_DIR/Release"
 STAGING="$BUILD_DIR/staging"
@@ -32,7 +35,7 @@ VERSION=$(grep -m1 "MARKETING_VERSION" Ultramix.xcodeproj/project.pbxproj \
           | sed -E 's/.*= *([^;]*);.*/\1/')
 DMG="$BUILD_DIR/${APP_NAME}-${VERSION}.dmg"
 
-echo "==> Ultramix $VERSION"
+echo "==> $APP_NAME $VERSION"
 
 # ---------------------------------------------------------------- build
 
@@ -44,7 +47,7 @@ rm -rf "$RELEASE_DIR"
 # CONFIGURATION_BUILD_DIR is not optional. Without it xcodebuild writes into
 # DerivedData and leaves build/Release at whatever it was last time - which
 # is how an old app gets installed and a working change looks broken.
-xcodebuild -project Ultramix.xcodeproj -scheme "$APP_NAME" \
+xcodebuild -project Ultramix.xcodeproj -scheme "$SCHEME" \
     -configuration Release -destination 'platform=macOS' \
     CONFIGURATION_BUILD_DIR="$RELEASE_DIR" \
     clean build > "$BUILD_DIR/build.log" 2>&1 \

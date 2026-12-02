@@ -268,7 +268,7 @@
 				);
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 T'Zorr";
-				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Ultramix lists your Music library's songs and playlists, so you can import them into a mix.";
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Legacy Mix lists your Music library's songs and playlists, so you can import them into a mix.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -276,7 +276,8 @@
 				MARKETING_VERSION = 1.7.0;
 				OTHER_CFLAGS = "-w";
 				PRODUCT_BUNDLE_IDENTIFIER = TZorr.Ultramix;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = Ultramix;
+				PRODUCT_NAME = "Legacy Mix";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
@@ -313,7 +314,7 @@
 				);
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 T'Zorr";
-				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Ultramix lists your Music library's songs and playlists, so you can import them into a mix.";
+				INFOPLIST_KEY_NSAppleMusicUsageDescription = "Legacy Mix lists your Music library's songs and playlists, so you can import them into a mix.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -321,7 +322,8 @@
 				MARKETING_VERSION = 1.7.0;
 				OTHER_CFLAGS = "-w";
 				PRODUCT_BUNDLE_IDENTIFIER = TZorr.Ultramix;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = Ultramix;
+				PRODUCT_NAME = "Legacy Mix";
 				REGISTER_APP_GROUPS = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;

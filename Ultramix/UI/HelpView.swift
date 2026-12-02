@@ -77,7 +77,7 @@ struct HelpView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .navigationTitle("Ultramix Help")
+        .navigationTitle("Legacy Mix Help")
     }
 
     // MARK: - Topics
@@ -102,14 +102,14 @@ struct HelpView: View {
 
     private var start: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HelpText("Ultramix builds a DJ mix on a beat-based timeline: two to six lanes, one tempo for the whole mix, and every transition audible while you shape it. The finished set is bounced to WAV or MP3.")
+            HelpText("Legacy Mix builds a DJ mix on a beat-based timeline: two to six lanes, one tempo for the whole mix, and every transition audible while you shape it. The finished set is bounced to WAV or MP3.")
             HelpHeading("A mix in six steps")
             HelpSteps([
-                "**Choose a working directory** when Ultramix starts. Everything for your mixes lives in it.",
+                "**Choose a working directory** when Legacy Mix starts. Everything for your mixes lives in it.",
                 "**Add tracks** to the library: drop files or folders on it, or use + (⇧⌘I). Each track is analysed for tempo, bar one and key in the background.",
                 "**Put tracks on the timeline**: drag them onto a lane, or double-click them to add each after the last. Clips snap to bar lines, so their beats line up.",
                 "**Shape the transitions**: slide clips over each other on different lanes, then apply a transition (⇧⌘X) - Crossfade, Tape Fade, Filter Reveal and more - or draw volume, pan, low-pass and high-pass by hand.",
-                "**Set the tempo**: each clip has a tempo point; drag it up or down, and the mix ramps between them.",
+                "**Set the tempo**: each clip has a tempo point, and the start of the mix has one; drag one up or down, or right-click it to type a tempo, and the mix ramps between them.",
                 "**Bounce** the mix (⌘B) to WAV or MP3.",
             ])
             HelpHeading("The window")
@@ -117,7 +117,7 @@ struct HelpView: View {
                 ("Toolbar", "Mix | Live; the transport - go to start, play, Rec - and one readout of bar, time and BPM, and beside it the output level in dBFS and LUFS-S, all in the middle; at the right the inspector switch."),
                 ("Left", "The library, as a sidebar. The sidebar button in the toolbar shows and hides it."),
                 ("Timeline bar", "Above the ruler: the **tool** (Clips, Volume, Pan, LPF, HPF), the Move mode, Follow Playhead and zoom."),
-                ("Middle", "The ruler, the **tempo** lane (› folds it to a strip) and the lanes, numbered from **1**, each with mute (M), solo (S), its stems (›) and two knobs. A new mix starts with Lane 1 and 2; **+ Lane** under the last one adds another, up to six, and **− Lane** beside it removes the bottom lane while it is empty (two always stay). Click a lane's coloured edge to change its colour."),
+                ("Middle", "The ruler, the **tempo** lane (› folds it to a strip) and the lanes, numbered from **1**, each with mute (M), solo (S), its stems (›) and two knobs. A new mix starts with four lanes: tracks added from the library take turns on Lane 1 and 2, and 3 and 4 are free for whatever you put over them. The two small arrows before a lane's name fold it away to a strip that still shows its clips' names - it plays on, and the other lanes get the room; the arrows on the strip open it again. **+ Lane** under the last one adds another, up to six, and **− Lane** beside it removes the bottom lane while it is empty (two always stay). Click a lane's coloured edge to change its colour."),
                 ("Inspector", "The selected clip in sections - Grid, Tempo, Level, Key, Transition - with Loop and Mute. Beside the timeline on its left; View › Inspector on the Left off puts it at the window's right edge. Shown and hidden with the inspector button."),
                 ("Beatgrid drawer", "Opened under the timeline for one track, with its own header, controls, waveform, cue points and loop marking; E folds it to a bar and back, Done closes it. See Beatgrid and BPM."),
                 ("Status line", "At the bottom: how many clips and how long the mix is, and what is selected."),
@@ -141,14 +141,14 @@ struct HelpView: View {
                 ("Play (bottom)", "Preview the selected track; the slider seeks. Auditioning pauses the mix - unless Settings › Audio Output gives Audition an output of its own (headphones), where it plays beside the mix and the live set."),
                 ("Right-click", "No Transition, Beatmix 4 to 64 (see Timeline and Clips › Beatmix), At Playhead: Beatmix 4 to 64 (one track), Edit Beatgrid…, Correct BPM…, Analyse Again (with the analyser chosen in Settings), Write BPM to File, Separate Stems / Delete Stems (see Timeline and Clips › Stems), Remove from Library."),
                 ("Key", "The key the analysis hears, as its Camelot code and name (8A Am): the same number, or one either side with the same letter, mixes in key. Dimmed where another key fits almost as well. Click the header to sort round the wheel. It is an estimate - check by ear."),
-                ("Right-click the header", "Show or hide columns: BPM, Time, Key, LUFS (the whole song's loudness, before any trim or gain) and Type (the file format). Drag a header to reorder, drag its edge to resize. Ultramix remembers the layout on this Mac."),
+                ("Right-click the header", "Show or hide columns: BPM, Time, Key, LUFS (the whole song's loudness, before any trim or gain) and Type (the file format). Drag a header to reorder, drag its edge to resize. Legacy Mix remembers the layout on this Mac."),
             ])
             HelpHeading("Fits the Mix")
             HelpText("**Fits the Mix**, under the tempo range, narrows the list to the tracks that go with the record a new one would be mixed out of - the one playing at the playhead, or the one the mix ends on - whose tempo and key are shown beside it. A track fits when its tempo lies within 6 % of that record's (or of half or double it) and its key sits next to that record's key on the Camelot wheel: the same key, its relative major or minor, or a fifth up or down. A clip's key shift counts. Tracks without a key are kept. With the filter off, the Key column still shows fitting keys in green. It is a rule of thumb for what to audition first, not a judgement.")
             HelpHeading("Crates")
-            HelpText("Crates are your own lists of library tracks, kept in folders, in the list of sources above the table under **Ultramix Library**. A track can be in any number of crates and stays one track in the library. Choose a crate and the table lists its tracks in the order they came in; a click on a column header sorts them, and the search and the BPM range work as in the library. In the Live tab, Auto plays the crate as it is listed. Crates belong to the working directory (Ultramix Crates.json).")
+            HelpText("Crates are your own lists of library tracks, kept in folders, in the list of sources above the table under **Legacy Mix Library**. A track can be in any number of crates and stays one track in the library. Choose a crate and the table lists its tracks in the order they came in; a click on a column header sorts them, and the search and the BPM range work as in the library. In the Live tab, Auto plays the crate as it is listed. Crates belong to the working directory (Ultramix Crates.json).")
             HelpKeys([
-                ("Right-click Ultramix Library", "New Crate…, New Folder…"),
+                ("Right-click Legacy Mix Library", "New Crate…, New Folder…"),
                 ("Right-click a folder", "New Crate… or New Folder… inside it, Rename…, Move To, Delete Folder…"),
                 ("Right-click a crate", "Rename…, Move To (a folder, or Top Level), Delete Crate…. Deleting asks first when it holds tracks; the tracks stay in the library."),
                 ("Drag onto a crate", "Add tracks from the library, or songs from Apple Music - those not in the library yet are imported on the way."),
@@ -156,17 +156,17 @@ struct HelpView: View {
                 ("Remove from Library", "Takes the track out of every crate as well."),
             ])
             HelpHeading("Apple Music")
-            HelpText("Open **Apple Music** in the list of sources above the table to see the Music app's songs, folders and playlists; Ultramix asks once for access to your music. A song comes into a mix the way any file does: it is imported first - copied or read where it lies, as Settings › Library says - and analysed. Until then the BPM column shows Music's own figure, in grey. Not wanted? Switch it off in Settings › Library, and it is neither listed nor read.")
+            HelpText("Open **Apple Music** in the list of sources above the table to see the Music app's songs, folders and playlists; Legacy Mix asks once for access to your music. A song comes into a mix the way any file does: it is imported first - copied or read where it lies, as Settings › Library says - and analysed. Until then the BPM column shows Music's own figure, in grey. Not wanted? Switch it off in Settings › Library, and it is neither listed nor read.")
             HelpKeys([
                 ("Double-click  /  Return", "A song already in the library (✓) goes into the mix the way the Return menu at the bottom of the library says; any other is imported."),
                 ("Play (bottom)", "Preview the selected song, in the library or not: one not imported yet is read straight from its file in the Music library, without importing it. While a preview plays, ↑ ↓ audition each song as you reach it."),
-                ("Drag onto Ultramix Library", "Import the dragged songs."),
+                ("Drag onto Legacy Mix Library", "Import the dragged songs."),
                 ("Drag onto a lane", "The song goes into the mix there. One not yet in the library is imported first and appears once its analysis is done; the status line under the timeline counts the songs on their way."),
                 ("Right-click a song", "Add to Library, Show in Finder."),
                 ("Right-click a playlist", "Add Playlist (or Folder) to Library: every song in it that can come in. Import as Crate: the same, kept as a crate in Music's order - a folder of playlists becomes a folder of crates."),
                 ("Right-click songs › Add to Crate", "Import them where needed and put them into a crate."),
                 ("Right-click Apple Music or Songs", "Reload, after changing the library in Music."),
-                ("✓", "Already in the library; its tempo and key are Ultramix's own."),
+                ("✓", "Already in the library; its tempo and key are Legacy Mix's own."),
                 ("🔒", "Protected by an Apple Music subscription (DRM). Its audio cannot be read, so it cannot be analysed, stretched or bounced; buy it or use your own file."),
                 ("☁︎", "Only in the cloud. Download it in Music first, then reload."),
             ])
@@ -226,6 +226,16 @@ struct HelpView: View {
             HelpKeys(TransitionStyle.allCases.map { ($0.title, $0.summary) })
             HelpText("A transition is written as ordinary volume, pan, low-pass and high-pass points you can reshape afterwards. It replaces the points of those kinds inside the overlap - including ones you drew there - so switching from one transition to another leaves nothing of the first behind.")
             HelpText("Every transition and beatmix leaves a bar in the **Transitions** strip under the ruler. Drag in empty strip to draw one over two overlapping clips (the current transition is written there); drag a bar's ends or the whole bar to move it - its style is written again over the new range, and the old range is cleared. Right-click a bar for another style; a picked bar also shows its style, its start and end - to the beat, ⇧ to the bar - and Delete in the inspector. There, **Custom** sets the bar's moves one by one, grouped by Volume, Filter (low-pass, high-pass) and Pan, each for the outgoing and the incoming track; changing a single move of a style makes the bar Custom with the style's other moves kept, and a custom bar keeps its moves when it is moved. Select a bar and press Delete to remove it together with every volume, pan, low-pass and high-pass point inside its range, on every lane; the curves either side stay. A bar's ends stick to the edges of the overlap and to bar lines when they come near, and land on whole beats elsewhere; hold ⌘ to place them freely on sixteenths.")
+            HelpHeading("Auto Mix")
+            HelpText("With **Auto Mix** on in the timeline bar, a track dropped over another is mixed at once, in the style and length chosen in the menu beside the button, and the mix follows the track when you move or trim it. With a length chosen - the last 8 to 64 beats, or **The Outro**, which runs from where the outgoing track's Outro section begins - a dropped track **snaps** to where its mix begins, so its intro plays over the mix instead of waiting in silence; hold ⌥ while dropping to leave it exactly where you let go. Moved earlier afterwards, it waits silent until the mix begins.")
+            HelpText("The same menu mixes by hand. Select a track and pick a style under **Mix the Selected Track's Ending**: the mix into the track after it is written at its ending, in one click. Drag across part of a track and pick a style: with a **Length** chosen the mix goes at the end of that track - the part only says which track - or, with **From the Selection's Start**, from where the part begins; **As Selected** writes it exactly on the part. Right-click a section's name on a clip and choose **Bring the Next Track In at This …** to move the next track, and everything after it, so that it starts on that section's line, with the mix written from there.")
+            HelpText("The filter and pan styles take the outgoing track down along a **smooth** fade - even on the volume lane, half the level half way - where a Crossfade keeps equal power. Every fade is written as five points at most, each stretch between them curved, so reshaping one is a single drag. **Soft Ending** in the Auto Mix menu makes Vocals Out and Vocals + Drums Out fade over the last eighth of the mix (two bars of 64 beats) instead of ending in a hard cut; it applies to mixes written from then on.")
+            HelpHeading("Many tracks at once")
+            HelpText("Drop several tracks together and Auto Mix **plans each mix** instead of writing one style at one length over all of them. Each mix is as long as the incoming song's intro and the outgoing song's outro both allow - 8, 16, 32 or 64 beats - and ends where the outgoing song stops being loud enough to mix against: the tail of a fade is trimmed off. The incoming song starts on its bar one; what lies before that is not on the grid - talking, a free opening - and is trimmed away, unless it is only a pickup of a bar.")
+            HelpText("The style is the one chosen in the menu, unless the two songs argue against a long blend: tempos more than 8 % apart get a quick Tape Fade over 8 beats, keys that do not sit together an Air Fade of 16 beats at most. With **Put Them in Order by Tempo and Key** the drop is arranged first: up through the tempos, and of the songs near in tempo the one whose key sits with the song before. Both are switches at the bottom of the Auto Mix menu.")
+            HelpText("**Tempo.** With **Change Tempo Inside the Mix** on, a song keeps its own tempo until its mix out begins; the mix then moves to the next song's tempo and reaches it as the mix ends. The incoming song's tempo point stands on the end of the mix and its ramp start ◆ on the beginning, and both can be dragged like any other.")
+            HelpText("**The order afterwards.** Drag a song by its title and hold ⌥ as you let go: it is put there in the order, the songs after it make room and the ones it left close up. Only the mixes whose two songs are new to each other are written again; every other mix moves with its songs as it is, and so does anything laid over a song. Right-click › Move Earlier in the Mix and Move Later in the Mix do the same by one place.")
+            HelpText("**Going through the mixes.** [ and ] jump from mix to mix. **P** plays the mix at the playhead round and round, two bars either side; **S** gives it the next style and ⇧S the one before, while it plays if you like.")
             HelpHeading("Beatmix")
             HelpText("A beatmix adds a track and makes its transition in one go. Right-click tracks in the library and choose a Beatmix length. No Transition, in the same list, puts the track right after the end instead. Several tracks are chained in the library's order, as one undo step.")
             HelpKeys(BeatmixLength.allCases.map { ($0.title, $0.summary) })
@@ -238,10 +248,12 @@ struct HelpView: View {
     private var tempo: some View {
         VStack(alignment: .leading, spacing: 14) {
             HelpText("The mix has one tempo map. Each clip has a **tempo point** in the tempo strip: the tempo the mix reaches there. Between points the tempo ramps, changing only on beat boundaries, and every clip follows through pitch-preserving time-stretching.")
+            HelpText("The very start of the mix has a point of its own, in the accent colour: the tempo the mix **opens at**. It is set by the first track placed. Drag it and the first track's point comes along while the two say the same, so the first song plays at the new tempo from its first beat; once they differ, each is dragged on its own and the tempo ramps between them. While a point is dragged the strip keeps its scale, so the point moves under the pointer.")
             HelpKeys([
                 ("Drag a point up / down", "Change its tempo, 0.1 BPM per point; with ⇧, 0.01 BPM."),
+                ("Click a point's number", "Type the tempo in, right where it stands: Return sets it, Escape leaves it. Right-click a point for the same, and for Back to the Track's Own Tempo or, at the start, Match the First Track."),
                 ("⌥-drag a point", "Move it to another bar inside its clip."),
-                ("Double-click a point", "Back to the track's own tempo."),
+                ("Double-click a point", "Back to the track's own tempo; at the start of the mix, to the first track's."),
                 ("Click in the strip", "Set where the ramp into the next point begins - a ◆ on the nearest bar. Until there the old tempo holds."),
                 ("Drag a ◆", "Move the ramp start."),
                 ("Double-click a ◆", "Remove it: the ramp runs from the previous point again."),
@@ -263,6 +275,7 @@ struct HelpView: View {
             HelpKeys([
                 ("Click on a clip", "Place a point, on sixteenth notes. Hold ⌘ to place it freely. A click beside a clip places nothing."),
                 ("Drag a point", "Move it, within its clip."),
+                ("Click a point's number", "Point at a point and its value shows beside it; click the value to type one in, right where it stands. Return sets it, Escape leaves it, a click elsewhere sets it. Right-click › Set Value… opens the same field."),
                 ("Drag in empty space", "Select points with a rectangle - across several clips, too."),
                 ("⌫", "Delete the selected points and movements."),
                 ("⌥-click a point", "Delete it."),
@@ -283,7 +296,7 @@ struct HelpView: View {
         VStack(alignment: .leading, spacing: 14) {
             HelpText("Open the beatgrid editor from the library (**Edit Beatgrid…** at the bottom, or right-click › Edit Beatgrid…), from a clip (double-click it, or **Edit Beatgrid…** in the inspector), or with **⌘E** (Clip › Edit Beatgrid…), which opens the clip or the library track you picked last - a track not yet in the mix too - and pressed again folds the drawer away and back. It opens as a drawer under the timeline, so the mix stays in sight; drag the bar on its top edge to make it taller. **E**, ⌘E, or dragging the top edge well down folds it to a one-line bar that keeps the track, the mark and the span - click the bar or press E again to bring it back. **Done** or Escape closes it.")
             HelpText("The drawer's header names the track, the analyser and how confident it was (the dot is green from 80 %, yellow from 50 %, red below), and whether the grid was **edited by hand**. Every change is saved as a correction at once and the mix follows. The **Analysis** menu runs the analysis again near the mix's tempo or near the track's - this replaces the correction - opens Correct BPM…, or with **Revert to Analysis** goes back to the grid as analysed.")
-            HelpText("**Analyser (Settings › Beat Detection).** *Beat This!* is the default: it runs a neural network (Beat This!, CPJKU, small model, MIT) that decides the tempo, whether a beat is on or off the beat, and bar one; the kick fit of the Ultramix analysis then places the lines. *Ultramix* is the app's own analysis on its own, without the network. The choice applies to songs imported afterwards, to right-click › Analyse Again and to the **Analysis** menu's Re-analyse; songs already analysed keep their grid. The drawer's header names the analyser that made the grid.")
+            HelpText("**Analyser (Settings › Beat Detection).** *Beat This!* is the default: it runs a neural network (Beat This!, CPJKU, small model, MIT) that decides the tempo, whether a beat is on or off the beat, and bar one; the kick fit of the Legacy Mix analysis then places the lines. *Legacy Mix* is the app's own analysis on its own, without the network. The choice applies to songs imported afterwards, to right-click › Analyse Again and to the **Analysis** menu's Re-analyse; songs already analysed keep their grid. The drawer's header names the analyser that made the grid.")
             HelpKeys([
                 ("Click", "Select the nearest gridline (yellow). **Play** starts on it, and ← → step a beat. Play stops the timeline."),
                 ("Cycle", "With a stretch marked, Play goes round it until stopped. While it plays, ← → move the stretch's start a beat, ⌥← ⌥→ its end; with ⇧ a bar. The loop follows at once."),
@@ -315,9 +328,10 @@ struct HelpView: View {
             HelpKeys([
                 ("Tempo", "Measured from the whole track and fitted through the kicks, to about a millisecond. A measured tempo within a hair of a whole or half BPM - one that moves the grid's ends by 10 ms or less and fits as well - is taken as that round tempo: 127 rather than 126.997."),
                 ("Octave", "Half and double tempo are the same pulse to the analysis. In a near tie it leans to the middle of the dance range, so a fast track (174) can come out at half, and a slow one at double. Correct BPM puts it right."),
-                ("Bar one", "Where the kick starts to play steadily, and which beat after it brings the most change - bass and chords move on the one. ◀ Beat / Beat ▶ fixes a one that landed on the two."),
+                ("Bar one", "With Beat This!: the first bar the network hears and goes on hearing - the start of the song, an intro without drums included. With Legacy Mix, and where the network's bars do not agree: where the kick starts to play steadily, and which beat after it brings the most change - bass and chords move on the one. ◀ Beat / Beat ▶ fixes a one that landed on the two."),
+                ("On or off the beat", "With Beat This!, where the kick plays between the beats as much as on them - the one and the \"and\" of two - the lines go where the network hears the beat, placed by the kicks that fall there."),
                 ("Key", "From the notes of the whole track against the 24 keys; see Library › Key."),
-                ("New versions", "When an update improves the analysis, tracks are analysed again at launch. Corrections made by hand are kept."),
+                ("New versions", "When an update improves the analysis, tracks are analysed again at launch. Corrections made by hand are kept, and a song whose bar one is found somewhere else keeps its clips where they were put: in the mix that is open, and in a saved one as it is opened."),
             ])
             HelpHeading("Correct BPM")
             HelpText("For a tempo an octave out - 87 where the song is 174, or 180 where it is 90. Play the song, tap along on every beat for a few seconds with **T** or the Tap button, and the measured tempo is offered at half, as it is and at double, with the one nearest your taps already chosen. ÷2 and ×2 step by hand; Return uses it.")
@@ -328,11 +342,11 @@ struct HelpView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HelpText("Ultramix › Settings… (⌘,). The settings belong to this Mac, not to a working directory: the same drive on another Mac does not repaint the app there, nor play its mixes at another level.")
+            HelpText("Legacy Mix › Settings… (⌘,). The settings belong to this Mac, not to a working directory: the same drive on another Mac does not repaint the app there, nor play its mixes at another level.")
             HelpHeading("Appearance")
-            HelpText("System, light or dark, and the accent colour. Ultramix draws the tempo curve, the selection rectangle and everything selected with this colour, and tints its own controls with it. The menu bar and the system's own panels keep the system colour. With Transparent window switched off, the library, the inspector, the toolbar and the bars are drawn solid, so what lies behind the window no longer tints them.")
+            HelpText("System, light or dark, and the accent colour. Legacy Mix draws the tempo curve, the selection rectangle and everything selected with this colour, and tints its own controls with it. The menu bar and the system's own panels keep the system colour. With Transparent window switched off, the library, the inspector, the toolbar and the bars are drawn solid, so what lies behind the window no longer tints them.")
             HelpHeading("Beat Detection")
-            HelpText("Used for songs imported from now on and for Analyse Again. Beat This!, the default, is a neural network (CPJKU, small model) that decides the tempo, the beat and bar one; Ultramix's kick fit then places the lines. It answers the musical questions - half or double tempo, on or off the beat, which beat is the one - that the kick fit alone cannot. Songs already analysed keep their grid, and a grid corrected by hand is never replaced.")
+            HelpText("Used for songs imported from now on and for Analyse Again. Beat This!, the default, is a neural network (CPJKU, small model) that decides the tempo, the beat and bar one; Legacy Mix's kick fit then places the lines. It answers the musical questions - half or double tempo, on or off the beat, which beat is the one - that the kick fit alone cannot. Songs already analysed keep their grid, and a grid corrected by hand is never replaced.")
             HelpHeading("Loudness")
             HelpText("Each clip plays at the target's integrated loudness, −30 to −5 LUFS, measured over the part of its song it plays. The gain − / + buttons then shift a clip from the target, and Match is off. The gains in the mix are kept: switch this off and they play as before. A bounce made on this Mac uses it; the mix file does not store it.")
             HelpHeading("Library")
@@ -406,7 +420,7 @@ struct HelpView: View {
 
     private var workspace: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HelpText("Ultramix asks for a working directory every time it starts - the last one is preselected - and File › Switch Working Directory… changes it. Paths are stored relative to it, so the same drive works on another Mac.")
+            HelpText("Legacy Mix asks for a working directory every time it starts - the last one is preselected - and File › Switch Working Directory… changes it. Paths are stored relative to it, so the same drive works on another Mac.")
             HelpKeys([
                 ("Ultramix Library.json", "The library: tracks, tempo and key analysis, corrections."),
                 ("Audio", "Copies of the imported songs."),
@@ -415,7 +429,7 @@ struct HelpView: View {
                 ("Stems", "Songs separated into drums, bass and vocals, kept so they are separated once."),
                 ("Cache", "Decoded audio, waveforms and loudness - safe to delete; it is rebuilt."),
             ])
-            HelpText("**Eject an external drive before unplugging it.** Ultramix closes the working directory when the drive is ejected; pulling the cable while a mix is open can crash it.")
+            HelpText("**Eject an external drive before unplugging it.** Legacy Mix closes the working directory when the drive is ejected; pulling the cable while a mix is open can crash it.")
             HelpText("Appearance, transparency, accent colour, the beat analyser and the loudness target are in Settings (⌘,) and stay with the Mac.")
         }
     }
@@ -425,6 +439,8 @@ struct HelpView: View {
             HelpHeading("Transport")
             HelpKeys([
                 ("Space", "Play / Pause"),
+                ("P", "Play the mix at the playhead round and round"),
+                ("S  /  ⇧S", "The next style for the mix at the playhead / the one before"),
                 ("⌘R", "Rec on / off: record the lane knobs (Mix tab)"),
                 ("Home", "Go to start"),
                 ("⌘1  /  ⌘2", "Mix tab / Live tab"),
@@ -459,13 +475,14 @@ struct HelpView: View {
                 ("Drag", "Change tempo, 0.1 BPM per point"),
                 ("⇧-drag", "Change tempo, 0.01 BPM per point"),
                 ("⌥-drag", "Move the tempo point"),
+                ("Click a point's number", "Type its tempo in"),
                 ("Double-click a point", "Reset to the track's own tempo"),
                 ("Drag a point, master locked", "Change the master tempo"),
                 ("Click", "Set a ramp start ◆"),
                 ("Double-click a ◆", "Remove the ramp start"),
             ])
             HelpHeading("Autosave")
-            HelpText("While a mix has unsaved changes, a copy of it is written every half minute to Ultramix Autosave.json in the working directory. Saving, New, Open and a quit that asked about the changes delete it. If Ultramix ends any other way - a crash, a power cut, a drive pulled - the next time the working directory is opened it offers the autosave back: Restore opens the mix as it was, still unsaved, under its own name if it was a mix in the Mixes folder; Discard deletes it. The live set is never saved and has no autosave.")
+            HelpText("While a mix has unsaved changes, a copy of it is written every half minute to Ultramix Autosave.json in the working directory. Saving, New, Open and a quit that asked about the changes delete it. If Legacy Mix ends any other way - a crash, a power cut, a drive pulled - the next time the working directory is opened it offers the autosave back: Restore opens the mix as it was, still unsaved, under its own name if it was a mix in the Mixes folder; Discard deletes it. The live set is never saved and has no autosave.")
             HelpHeading("Files and editing")
             HelpKeys([
                 ("⌘N", "New Mix"),

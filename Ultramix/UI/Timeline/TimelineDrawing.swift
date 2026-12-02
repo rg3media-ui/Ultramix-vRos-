@@ -87,6 +87,15 @@ struct TimelineSnapshot {
     var tempo: TempoMap
     /// The master tempo while it is locked: every tempo point sits on it.
     var master: Double?
+    /// The tempo the mix opens at, where the start of the mix has a point
+    /// of its own to drag (MixDocument.hasOpeningPoint) - nil under a
+    /// locked master, where every point is the master.
+    var opening: Double?
+    /// The tempo lane's range as a drag on one of its points began. Held
+    /// while the drag lasts, and only widened: fitted again on every step,
+    /// a flat line stayed in the middle of the lane however far its point
+    /// was dragged, and the point looked as if it could not be moved.
+    var tempoHold: ClosedRange<Double>?
     var curves: [LanePlan]
     /// Each lane's stems' curves, `[lane][stem.rawValue]`, for the rows.
     var partCurves: [[LanePlan]]
@@ -118,8 +127,10 @@ struct TimelineSnapshot {
 
     init(session: MixSession, library: Library, tool: TimelineTool, draft: DraftGesture?,
          selection: AutomationSelection? = nil, marquee: CGRect? = nil, accent: Color = .accentColor,
-         draftMark: ClosedRange<Double>? = nil, readout: NodeReadout? = nil) {
+         draftMark: ClosedRange<Double>? = nil, readout: NodeReadout? = nil,
+         tempoHold: ClosedRange<Double>? = nil) {
         self.readout = readout
+        self.tempoHold = tempoHold
         range = session.rangeSelection
         ranges = session.rangeSelections
         stemFocus = session.stemFocus
@@ -132,6 +143,7 @@ struct TimelineSnapshot {
         let document = session.document
         tempo = session.tempo
         master = document.masterLocked ? document.masterBPM : nil
+        opening = master == nil && document.hasOpeningPoint ? document.projectBPM : nil
         laneColors = (0..<Clip.maxLanes).map { LaneStyle.color($0, document.lanes) }
         laneMask = session.laneMask
         self.tool = tool
@@ -208,18 +220,10 @@ enum TimelineDrawing {
 
     /// The marked stretch of a clip: lit, with an edge at either end, over
     /// the clip's whole height - its stem rows included, since a stretch is
-    /// cut out of all of them together. In the clip tool, each clip's title
-    /// strip is set off as well: that is the part that takes hold of it.
+    /// cut out of all of them together. (A clip's title bar is dark in
+    /// every tool - `clip` draws it - so nothing sets it off here.)
     private static func clipRange(_ context: inout GraphicsContext, _ snapshot: TimelineSnapshot,
                                   _ layout: TimelineLayout) {
-        if snapshot.tool == .clips {
-            for clip in snapshot.clips {
-                let rect = layout.rect(for: clip.geometry, lane: clip.lane)
-                let strip = CGRect(x: rect.minX, y: rect.minY, width: rect.width,
-                                   height: min(TimelinePanel.titleHeight, rect.height / 3))
-                context.fill(Path(strip), with: .color(Color.black.opacity(0.16)))
-            }
-        }
         // Every marked stretch - one per clip, an outro on one and an intro
         // on another for a transition between them.
         for range in snapshot.ranges where range.end > range.start {
@@ -238,15 +242,18 @@ enum TimelineDrawing {
 
     private static func background(_ context: inout GraphicsContext, _ size: CGSize,
                                    _ snapshot: TimelineSnapshot, _ layout: TimelineLayout) {
+        // The app's own ground under everything (AppTheme): darker than the
+        // window's in the dark, so the lanes' colours carry.
+        context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(AppTheme.ground))
         context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: TimelineLayout.rulerHeight)),
-                     with: .color(Color.primary.opacity(0.05)))
-        context.fill(Path(layout.tempoRect), with: .color(Color.primary.opacity(0.025)))
+                     with: .color(AppTheme.panel))
+        context.fill(Path(layout.tempoRect), with: .color(Color.primary.opacity(0.02)))
         var separators = Path()
         var bottom = layout.lanesTop
         for lane in layout.laneOrder {
             let rect = layout.laneRect(lane)
             let audible = snapshot.laneMask & (1 << lane) != 0
-            context.fill(Path(rect), with: .color(audible ? snapshot.laneColors[lane].opacity(0.035) : Color.black.opacity(0.14)))
+            context.fill(Path(rect), with: .color(audible ? snapshot.laneColors[lane].opacity(0.045) : Color.black.opacity(0.22)))
             separators.move(to: CGPoint(x: 0, y: rect.minY))
             separators.addLine(to: CGPoint(x: size.width, y: rect.minY))
             bottom = max(bottom, rect.maxY)
@@ -258,7 +265,7 @@ enum TimelineDrawing {
             separators.move(to: CGPoint(x: 0, y: y))
             separators.addLine(to: CGPoint(x: size.width, y: y))
         }
-        context.stroke(separators, with: .color(Color.primary.opacity(0.12)), lineWidth: 1)
+        context.stroke(separators, with: .color(Color.primary.opacity(0.09)), lineWidth: 1)
     }
 
     /// Every how many bars a line (or label) goes, so that they are at least
@@ -397,6 +404,71 @@ enum TimelineDrawing {
         context.stroke(edges, with: .color(snapshot.accent.opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 
+    // MARK: - The number beside a point
+
+    /// Where a point's value tag is drawn: to the right of the point and
+    /// above it, clear of the pointer; to the left near the right edge, and
+    /// below near the top, so it is never cut off. Shared with the timeline
+    /// panel, which takes a click on the tag as "type this value in" - so
+    /// what is clicked is what is drawn.
+    static func nodeTag(at point: CGPoint, textSize: CGSize, in size: CGSize) -> CGRect {
+        let box = CGSize(width: textSize.width + 10, height: textSize.height + 4)
+        let right = point.x + 12 + box.width <= size.width
+        let above = point.y - 10 - box.height >= TimelineLayout.rulerHeight
+        return CGRect(origin: CGPoint(x: right ? point.x + 12 : point.x - 12 - box.width,
+                                      y: above ? point.y - 10 - box.height : point.y + 10), size: box)
+    }
+
+    /// The size of a tag's text, near enough for telling a click on it: the
+    /// panel cannot measure text as the Canvas does. 11-point semibold with
+    /// fixed-width digits runs about 6.7 points a character.
+    static func nodeTagTextSize(_ words: String) -> CGSize {
+        CGSize(width: CGFloat(words.count) * 6.7, height: 14)
+    }
+
+    /// The tempo points the strip draws, in the order it labels them: where
+    /// the mix opens (no clip), then one per clip in view.
+    static func tempoPoints(_ snapshot: TimelineSnapshot, _ layout: TimelineLayout)
+        -> [(clip: UUID?, bpm: Double, x: CGFloat)]
+    {
+        var points: [(clip: UUID?, bpm: Double, x: CGFloat)] = []
+        if let opening = snapshot.opening {
+            let px = layout.x(0)
+            if px > -12, px < layout.size.width + 12 { points.append((nil, opening, px)) }
+        }
+        for clip in snapshot.clips {
+            let px = layout.x(Double(clip.tempoAnchorBeat))
+            guard px > -12, px < layout.size.width + 12 else { continue }
+            points.append((clip.id, snapshot.master ?? clip.targetBPM ?? clip.sourceBPM, px))
+        }
+        return points
+    }
+
+    /// Where each tempo point's number is written, by the same placing as
+    /// the drawing's, with the text sizes guessed (a 9.5-point number of six
+    /// figures is about 29 by 12 - measured off the screen; guessed wider,
+    /// a number beside a neighbouring point was taken to have no room and
+    /// looked for above it): for telling a click on a number. Nothing
+    /// for a number left out, or for a strip folded too low to carry any.
+    static func tempoLabelRects(_ snapshot: TimelineSnapshot, _ layout: TimelineLayout) -> [(clip: UUID?, rect: CGRect)] {
+        guard layout.tempoRect.height >= 60 else { return [] }
+        let scale = tempoScale(snapshot, layout)
+        func size(_ text: String) -> CGSize { CGSize(width: CGFloat(text.count) * 4.8, height: 12) }
+        let top = size(String(format: "%.0f", scale.upperBound)), low = size(String(format: "%.0f", scale.lowerBound))
+        let corners = [
+            CGRect(x: 4, y: layout.tempoRect.minY + 2, width: top.width, height: top.height),
+            CGRect(x: 4, y: layout.tempoRect.maxY - 2 - low.height, width: low.width, height: low.height),
+        ]
+        let listed = tempoPoints(snapshot, layout)
+        let points = listed.map {
+            TempoLabels.Point(x: $0.x, y: tempoY($0.bpm, scale: scale, layout: layout), size: size(String(format: "%.2f", $0.bpm)))
+        }
+        let slots = TempoLabels.place(points, in: layout.tempoRect, blocked: corners)
+        return zip(zip(listed, points), slots).compactMap { item, slot in
+            slot == .hidden ? nil : (item.0.clip, TempoLabels.rect(slot, for: item.1))
+        }
+    }
+
     // MARK: - Tempo
 
     /// The tempo range the lane shows: what plays in view, the visible
@@ -422,6 +494,12 @@ enum TimelineDrawing {
         if !low.isFinite { low = 120; high = 120 }
         let middle = (low + high) / 2
         let half = max(high - low, 4) / 2 + 1
+        // While a point is dragged the lane keeps the range it had, growing
+        // only where the point goes past it - so the point moves under the
+        // hand instead of the lane re-centring on it.
+        if let hold = snapshot.tempoHold {
+            return min(hold.lowerBound, low - 1)...max(hold.upperBound, high + 1)
+        }
         return (middle - half)...(middle + half)
     }
 
@@ -463,7 +541,7 @@ enum TimelineDrawing {
             diamond.addLine(to: CGPoint(x: sx, y: sy + 5))
             diamond.addLine(to: CGPoint(x: sx - 5, y: sy))
             diamond.closeSubpath()
-            context.fill(diamond, with: .color(Color(nsColor: .windowBackgroundColor)))
+            context.fill(diamond, with: .color(AppTheme.ground))
             context.stroke(diamond, with: .color(snapshot.laneColors[clip.lane]), lineWidth: clip.selected ? 2.2 : 1.4)
         }
 
@@ -485,22 +563,34 @@ enum TimelineDrawing {
             CGRect(x: 4, y: layout.tempoRect.maxY - 2 - lowSize.height, width: lowSize.width, height: lowSize.height),
         ]
 
-        var points: [(clip: ClipDrawItem, bpm: Double, label: GraphicsContext.ResolvedText, point: TempoLabels.Point)] = []
+        // The points: where the mix opens, then one per clip.
+        var points: [(color: Color, hollow: Bool, selected: Bool, label: GraphicsContext.ResolvedText, point: TempoLabels.Point)] = []
+        func label(_ bpm: Double) -> GraphicsContext.ResolvedText {
+            context.resolve(Text(String(format: "%.2f", bpm)).font(.system(size: 9.5, weight: .medium)).monospacedDigit())
+        }
+        if let opening = snapshot.opening {
+            let px = layout.x(0)
+            if px > -12, px < size.width + 12 {
+                let text = label(opening)
+                points.append((snapshot.accent, false, false, text,
+                               TempoLabels.Point(x: px, y: tempoY(opening, scale: scale, layout: layout), size: text.measure(in: size))))
+            }
+        }
         for clip in snapshot.clips {
             let px = layout.x(Double(clip.tempoAnchorBeat))
             guard px > -12, px < size.width + 12 else { continue }
             let bpm = snapshot.master ?? clip.targetBPM ?? clip.sourceBPM
-            let label = context.resolve(Text(String(format: "%.2f", bpm)).font(.system(size: 9.5, weight: .medium)).monospacedDigit())
-            let point = TempoLabels.Point(x: px, y: tempoY(bpm, scale: scale, layout: layout), size: label.measure(in: size))
-            points.append((clip, bpm, label, point))
+            let text = label(bpm)
+            let point = TempoLabels.Point(x: px, y: tempoY(bpm, scale: scale, layout: layout), size: text.measure(in: size))
+            points.append((snapshot.laneColors[clip.lane], clip.targetBPM == nil && snapshot.master == nil, clip.selected, text, point))
         }
         let slots = TempoLabels.place(points.map(\.point), in: layout.tempoRect, blocked: corners)
         for (item, slot) in zip(points, slots) {
             let point = CGPoint(x: item.point.x, y: item.point.y)
-            let color = snapshot.laneColors[item.clip.lane]
+            let color = item.color
             let dot = Path(ellipseIn: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
-            context.fill(dot, with: .color(item.clip.targetBPM == nil && snapshot.master == nil ? Color(nsColor: .windowBackgroundColor) : color))
-            context.stroke(dot, with: .color(color), lineWidth: item.clip.selected ? 2.2 : 1.4)
+            context.fill(dot, with: .color(item.hollow ? AppTheme.ground : color))
+            context.stroke(dot, with: .color(color), lineWidth: item.selected ? 2.2 : 1.4)
             guard labelled, slot != .hidden else { continue }
             let rect = TempoLabels.rect(slot, for: item.point)
             context.draw(item.label, at: CGPoint(x: rect.minX, y: rect.midY), anchor: .leading)
@@ -514,12 +604,16 @@ enum TimelineDrawing {
         let rect = layout.rect(for: clip.geometry, lane: clip.lane)
         guard rect.maxX > -4, rect.minX < size.width + 4, rect.width > 0.5 else { return }
         let color = clip.outOfRange ? Color.red : laneColor
-        let shape = Path(roundedRect: rect, cornerRadius: 5)
+        let shape = Path(roundedRect: rect, cornerRadius: 7)
 
         var inner = context
         inner.clip(to: shape)
         if clip.muted { inner.opacity = 0.35 }
-        inner.fill(shape, with: .color(color.opacity(0.5)))
+        // Lit from above: a little more of the lane's colour at the top
+        // than at the bottom, so a clip reads as a thing lying on the lane.
+        inner.fill(shape, with: .linearGradient(Gradient(colors: [color.opacity(0.58), color.opacity(0.4)]),
+                                                startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                                                endPoint: CGPoint(x: rect.midX, y: rect.maxY)))
         // The clip's own row: the whole clip, or its top row when expanded.
         let own = layout.rowRect(clip.lane, part: nil)
         let top = rect.minY, bottom = clip.expanded ? own.maxY : rect.maxY
@@ -528,12 +622,19 @@ enum TimelineDrawing {
         let strip = TimelineDrawing.sectionStrip(rowHeight: bottom - top, hasSections: !clip.sections.isEmpty)
         let waveRect = CGRect(x: rect.minX, y: top + 17 + strip, width: rect.width,
                               height: max(8, bottom - top - 21 - strip))
-        if !clip.sections.isEmpty {
+        let sectioned = !clip.sections.isEmpty
+        if sectioned {
+            // A dark panel under the clip's own row, whatever the lane's
+            // colour and the window's appearance: the sections' colours
+            // are made for it. The title keeps the lane's colour.
+            inner.fill(Path(CGRect(x: rect.minX, y: top + 17, width: rect.width, height: bottom - top - 17)),
+                       with: .color(sectionPanel))
             sections(&inner, clip, CGRect(x: rect.minX, y: top + 17, width: rect.width, height: strip),
                      waveRect, size, layout)
-        }
-        for segment in clip.segments {
-            waveform(&inner, segment, clip.waveform, clip, waveRect, color, size, layout)
+        } else {
+            for segment in clip.segments {
+                waveform(&inner, segment, clip.waveform, clip, waveRect, color, size, layout)
+            }
         }
         if clip.expanded { stemRows(&inner, clip, rect, color, size, layout) }
         if clip.segments.count > 1 {
@@ -560,9 +661,15 @@ enum TimelineDrawing {
         // Not red alone: a lane can now be red itself, and the warning would
         // vanish into it.
         if clip.outOfRange { title = "⚠︎ " + title }
+        // The name on a bar of its own: the lane's colour taken well down,
+        // and the name in white on it - on the clip's own half-lit colour
+        // it was grey on grey.
+        let bar = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(TimelinePanel.titleHeight, rect.height))
+        inner.fill(Path(bar), with: .color(color))
+        inner.fill(Path(bar), with: .color(Color.black.opacity(0.58)))
         let label = clip.locked ? Text("\(Image(systemName: "lock.fill")) \(title)") : Text(title)
-        inner.draw(label.font(.system(size: 11, weight: .semibold)),
-                   at: CGPoint(x: max(rect.minX, 0) + 6, y: rect.minY + 2), anchor: .topLeading)
+        inner.draw(label.font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.white),
+                   at: CGPoint(x: max(rect.minX, 0) + 6, y: rect.minY + 1.5), anchor: .topLeading)
 
         context.stroke(shape, with: .color(color.opacity(clip.selected ? 1 : 0.55)), lineWidth: clip.selected ? 2 : 1)
     }
@@ -574,38 +681,59 @@ enum TimelineDrawing {
         hasSections && rowHeight >= 58 ? 13 : 0
     }
 
-    /// A clip's song's sections: each one's stretch of the waveform tinted
-    /// in its colour, a line where it starts, and in the strip above its
-    /// name on that colour. A name stays in view while its section is: it
-    /// is drawn from the window's edge when the section starts before it.
+    /// What a clip with sections is drawn on.
+    static let sectionPanel = Color(.sRGB, red: 0.055, green: 0.06, blue: 0.075).opacity(0.94)
+
+    /// A section's colour, and the lighter one its name is written in.
+    private static func sectionColors(_ kind: SectionKind) -> (fill: Color, type: Color) {
+        guard let rgb = HexColor.components(kind.hex) else { return (.gray, .white) }
+        func lift(_ c: Double) -> Double { c + (1 - c) * 0.42 }
+        return (Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue),
+                Color(.sRGB, red: lift(rgb.red), green: lift(rgb.green), blue: lift(rgb.blue)))
+    }
+
+    /// A clip's song's sections: each one's stretch of the waveform drawn
+    /// in its colour on the dark panel, and in the strip above a tab of
+    /// that colour with its name. A name stays in view while its section
+    /// is: it is written from the window's edge when the section starts
+    /// before it.
     private static func sections(_ context: inout GraphicsContext, _ clip: ClipDrawItem, _ strip: CGRect,
                                  _ wave: CGRect, _ size: CGSize, _ layout: TimelineLayout) {
         var lines = Path()
         for section in clip.sections {
             let x0 = max(layout.x(section.start), strip.minX), x1 = min(layout.x(section.end), strip.maxX)
             guard x1 > -4, x0 < size.width + 4, x1 - x0 > 0.5 else { continue }
-            let color = LaneStyle.color(hex: section.kind.hex)
+            let colors = sectionColors(section.kind)
+            let own = CGRect(x: x0, y: wave.minY, width: x1 - x0, height: wave.height)
+            // A glow of the colour behind the waveform, strongest under
+            // the strip.
             context.fill(Path(CGRect(x: x0, y: wave.minY - 2, width: x1 - x0, height: wave.height + 6)),
-                         with: .color(color.opacity(0.22)))
+                         with: .linearGradient(Gradient(colors: [colors.fill.opacity(0.20), colors.fill.opacity(0.05)]),
+                                               startPoint: CGPoint(x: 0, y: wave.minY), endPoint: CGPoint(x: 0, y: wave.maxY)))
+            for segment in clip.segments {
+                waveform(&context, segment, clip.waveform, clip, own, colors.fill, size, layout)
+            }
             if strip.height > 0 {
-                let block = CGRect(x: x0 + 0.5, y: strip.minY, width: max(1, x1 - x0 - 1), height: strip.height - 1)
-                context.fill(Path(roundedRect: block, cornerRadius: 2), with: .color(color))
-                let from = max(x0, 0) + 4
-                let name = context.resolve(Text(section.kind.title).font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.white))
+                let tab = CGRect(x: x0 + 1, y: strip.minY + 1, width: max(1, x1 - x0 - 2), height: strip.height - 2)
+                context.fill(Path(roundedRect: tab, cornerRadius: 3), with: .color(colors.fill.opacity(0.30)))
+                context.fill(Path(roundedRect: CGRect(x: tab.minX, y: tab.minY, width: min(3, tab.width), height: tab.height),
+                                  cornerRadius: 1.5), with: .color(colors.fill))
+                let from = max(x0, 0) + 7
+                let name = context.resolve(Text(section.kind.title).font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(colors.type))
                 if x1 - from >= name.measure(in: CGSize(width: 400, height: 20)).width + 4 {
-                    context.draw(name, at: CGPoint(x: from, y: block.midY), anchor: .leading)
+                    context.draw(name, at: CGPoint(x: from, y: tab.midY), anchor: .leading)
                 }
             } else {
                 context.fill(Path(CGRect(x: x0 + 0.5, y: wave.minY - 2, width: max(1, x1 - x0 - 1), height: 2.5)),
-                             with: .color(color))
+                             with: .color(colors.fill))
             }
             if section.index > 0 {
-                lines.move(to: CGPoint(x: x0, y: strip.minY))
+                lines.move(to: CGPoint(x: x0, y: wave.minY - 2))
                 lines.addLine(to: CGPoint(x: x0, y: wave.maxY + 4))
             }
         }
-        context.stroke(lines, with: .color(Color.white.opacity(0.4)), lineWidth: 1)
+        context.stroke(lines, with: .color(Color.white.opacity(0.16)), lineWidth: 1)
     }
 
     /// An expanded clip's stems, a row each under its own: the stem's
@@ -834,12 +962,7 @@ enum TimelineDrawing {
                     .foregroundStyle(.white)
                 let label = context.resolve(text)
                 let textSize = label.measure(in: CGSize(width: 200, height: 40))
-                let box = CGSize(width: textSize.width + 10, height: textSize.height + 4)
-                let right = point.x + 12 + box.width <= size.width
-                let above = point.y - 10 - box.height >= TimelineLayout.rulerHeight
-                let origin = CGPoint(x: right ? point.x + 12 : point.x - 12 - box.width,
-                                     y: above ? point.y - 10 - box.height : point.y + 10)
-                let tag = CGRect(origin: origin, size: box)
+                let tag = nodeTag(at: point, textSize: textSize, in: size)
                 context.fill(Path(roundedRect: tag, cornerRadius: 4), with: .color(Color.black.opacity(0.82)))
                 context.stroke(Path(roundedRect: tag, cornerRadius: 4), with: .color(snapshot.accent), lineWidth: 1)
                 context.draw(label, at: CGPoint(x: tag.midX, y: tag.midY), anchor: .center)

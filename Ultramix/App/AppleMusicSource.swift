@@ -133,7 +133,7 @@ final class AppleMusicSource {
             startLocating()
         case .failure(let error):
             state = .failed("The Music library could not be read (\(error.localizedDescription)). "
-                            + "Allow Ultramix in System Settings › Privacy & Security › Media & Apple Music.")
+                            + "Allow Legacy Mix in System Settings › Privacy & Security › Media & Apple Music.")
         }
     }
 

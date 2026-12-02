@@ -36,19 +36,27 @@ nonisolated enum LaneGeometry {
 
     static func minimumExpanded(stems: Int) -> Double { minimumLane + Double(stems) * minimumStemRow }
 
+    /// A lane folded away: a strip tall enough for its clips' names, so what
+    /// is on it can still be seen and found, and no more.
+    static let collapsedLane = 26.0
+
     /// Each lane's height, in the order given, sharing `total`. `stems` is
     /// how many stem rows an expanded lane shows; all four unless the
     /// timeline shows only some.
     ///
     /// `scales` are the lanes' own sizes, set by dragging a lane's lower
     /// edge: each multiplies its lane's weight, 1 where none is given.
+    ///
+    /// `collapsed` lanes are folded to `collapsedLane` whatever their size
+    /// or stems, and the others share what is left.
     static func heights(total: Double, expanded: [Bool], stems: Int = Stem.allCases.count,
-                        scales: [Double] = []) -> [Double] {
+                        scales: [Double] = [], collapsed: [Bool] = []) -> [Double] {
+        func folded(_ i: Int) -> Bool { i < collapsed.count && collapsed[i] }
         let weights = expanded.indices.map { i in
             (expanded[i] ? expandedWeight(stems: stems) : laneWeight) * (i < scales.count ? scales[i] : 1)
         }
         let minimums = expanded.map { $0 ? minimumExpanded(stems: stems) : minimumLane }
-        var fixed = [Double?](repeating: nil, count: expanded.count)
+        var fixed = expanded.indices.map { folded($0) ? collapsedLane : nil as Double? }
         // Whichever lane its share leaves under its minimum gets the
         // minimum, and the rest is shared again among the others.
         while true {
@@ -96,12 +104,17 @@ nonisolated enum LaneGeometry {
     /// others weighing W gets total · w / (W + w); this is that solved for
     /// w. Held to `scaleRange`, and to leave every other lane its minimum.
     static func scale(forHeight target: Double, at index: Int, total: Double, expanded: [Bool],
-                      stems: Int = Stem.allCases.count, scales: [Double]) -> Double {
+                      stems: Int = Stem.allCases.count, scales: [Double], collapsed: [Bool] = []) -> Double {
         guard expanded.indices.contains(index), total > 0 else { return 1 }
+        func folded(_ i: Int) -> Bool { i < collapsed.count && collapsed[i] }
+        // Folded lanes take their strip and no part in the sharing.
+        let open = expanded.indices.filter { !folded($0) }
+        let total = total - Double(expanded.count - open.count) * collapsedLane
+        guard open.contains(index), total > 0 else { return index < scales.count ? scales[index] : 1 }
         let base = expanded.map { $0 ? expandedWeight(stems: stems) : laneWeight }
         let weights = base.indices.map { $0 < scales.count ? base[$0] * scales[$0] : base[$0] }
-        let others = weights.indices.filter { $0 != index }.reduce(0) { $0 + weights[$1] }
-        let room = total - expanded.indices.filter { $0 != index }
+        let others = open.filter { $0 != index }.reduce(0) { $0 + weights[$1] }
+        let room = total - open.filter { $0 != index }
             .reduce(0) { $0 + (expanded[$1] ? minimumExpanded(stems: stems) : minimumLane) }
         let lowest = expanded[index] ? minimumExpanded(stems: stems) : minimumLane
         let height = min(max(target, lowest), max(lowest, room))

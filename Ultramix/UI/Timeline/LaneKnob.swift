@@ -20,6 +20,11 @@ import SwiftUI
 
 struct LaneKnob: View {
     let slot: Int
+    /// Picked in the lane headers: lit, and its lane of curves is the one
+    /// the timeline shows.
+    var selected = false
+    /// A click on the knob, or the start of a turn: told its function.
+    var onPick: (KnobFunction) -> Void = { _ in }
     var knobs = LaneKnobController.shared
     @Environment(\.accent) private var accent
     @State private var dragStart: Int?
@@ -40,18 +45,20 @@ struct LaneKnob: View {
         // happens to read (see TimelineView's children, which froze that way).
         let current = state
         let learning = learning
+        let selected = selected
         VStack(spacing: -1) {
-            Canvas { context, size in draw(current, learning: learning, in: &context, size: size) }
+            Canvas { context, size in draw(current, learning: learning, selected: selected, in: &context, size: size) }
                 .frame(width: Self.size, height: Self.size)
             Text(current.function.short)
-                .font(.caption2)
-                .foregroundStyle(learning ? accent : .secondary)
+                .font(.caption2.weight(selected ? .semibold : .regular))
+                .foregroundStyle(learning || selected ? accent : .secondary)
         }
         .frame(width: Self.size + 2)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { drag in
+                    if dragStart == nil { onPick(state.function) }
                     let start = dragStart ?? state.value
                     dragStart = start
                     // Two points a step: the full travel is a comfortable
@@ -61,6 +68,7 @@ struct LaneKnob: View {
                 .onEnded { _ in dragStart = nil }
         )
         .onTapGesture(count: 2) { knobs.reset(slot) }
+        .simultaneousGesture(TapGesture().onEnded { onPick(state.function) })
         .contextMenu {
             Picker("Function", selection: Binding(get: { state.function },
                                                   set: { knobs.setFunction(slot, $0) })) {
@@ -86,10 +94,10 @@ struct LaneKnob: View {
     private var help: String {
         let assignment = knobs.setup.slots[slot]
         let source = learning ? "Learn: move a control on the MIDI controller" : assignment.label
-        return "Lane \(LaneStyle.number(lane)) · Knob \(number) · \(state.function.title) · \(source)"
+        return "Lane \(LaneStyle.number(lane)) · Knob \(number) · \(state.function.title) · \(source). Click it to show the \(state.function.title) curves on the timeline."
     }
 
-    private func draw(_ state: KnobState, learning: Bool, in context: inout GraphicsContext, size: CGSize) {
+    private func draw(_ state: KnobState, learning: Bool, selected: Bool, in context: inout GraphicsContext, size: CGSize) {
         let margin: CGFloat = 1.5
         let arcWidth: CGFloat = 3
         let diameter = min(size.width, size.height) - margin * 2
@@ -124,8 +132,8 @@ struct LaneKnob: View {
         guard bodyRadius > 0 else { return }
         let face = Path(ellipseIn: CGRect(x: center.x - bodyRadius, y: center.y - bodyRadius,
                                           width: bodyRadius * 2, height: bodyRadius * 2))
-        context.fill(face, with: .color(Color(nsColor: .windowBackgroundColor)))
-        context.stroke(face, with: .color(.secondary.opacity(0.35)), lineWidth: 1)
+        context.fill(face, with: .color(AppTheme.raised))
+        context.stroke(face, with: .color(selected ? accent : .secondary.opacity(0.35)), lineWidth: selected ? 1.5 : 1)
 
         // Always the same size - the knob is big enough for "127" - so the
         // number does not jump when it goes from two digits to three.
@@ -141,6 +149,121 @@ struct LaneKnob: View {
         for step in 0...steps {
             let degrees = start + (end - start) * Double(step) / Double(steps)
             let radians = degrees * .pi / 180
+            let point = CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
+            if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
+    }
+}
+
+/// A lane's stem knob, under its two: the level of one stem - drums, bass,
+/// vocals or the rest - for every clip on the lane, in whole dB. Smaller
+/// than the lane's own knobs, so four sit in a row; 0 dB is straight up
+/// and the arc fills from there, down to the left and up to the right.
+///
+/// Drag up or down to turn it, double-click for 0 dB. A click picks it,
+/// which shows the stem's row under the lane's clips.
+struct StemKnob: View {
+    let lane: Int
+    let stem: Stem
+    let dB: Double
+    let selected: Bool
+    /// Stem Focus is on: above 0 dB the knob lowers the other stems.
+    let focus: Bool
+    let onPick: () -> Void
+    let onBegin: () -> Void
+    let onChange: (Double) -> Void
+    let onEnd: () -> Void
+    @Environment(\.accent) private var accent
+    @State private var dragStart: Double?
+
+    static let size: CGFloat = 32
+
+    var body: some View {
+        let dB = dB, selected = selected
+        VStack(spacing: -1) {
+            Canvas { context, size in draw(dB, selected: selected, in: &context, size: size) }
+                .frame(width: Self.size, height: Self.size)
+            Text(StemKnobMath.short(stem))
+                .font(.caption2.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? accent : .secondary)
+        }
+        .frame(width: Self.size + 2)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { drag in
+                    if dragStart == nil {
+                        onPick()
+                        onBegin()
+                    }
+                    let start = dragStart ?? dB
+                    dragStart = start
+                    // Three points a dB: the whole travel is a 108-point drag.
+                    onChange(start - (drag.translation.height / 3).rounded())
+                }
+                .onEnded { _ in
+                    dragStart = nil
+                    onEnd()
+                }
+        )
+        .onTapGesture(count: 2) {
+            guard dB != 0 else { return }
+            onBegin()
+            onChange(0)
+            onEnd()
+        }
+        .simultaneousGesture(TapGesture().onEnded { onPick() })
+        .help(help)
+        .accessibilityRepresentation {
+            Slider(value: Binding(get: { dB }, set: { value in
+                onBegin()
+                onChange(value.rounded())
+                onEnd()
+            }), in: Clip.gainRange, step: 1) {
+                Text("Lane \(LaneStyle.number(lane)) \(stem.name) level")
+            }
+        }
+    }
+
+    private var help: String {
+        let level = "Lane \(LaneStyle.number(lane)) · \(stem.name.capitalized) level · \(StemKnobMath.label(dB: dB)) dB, on every clip of the lane."
+        let how = " Drag up or down, double-click for 0 dB. Click to show the \(stem.name) row on the timeline."
+        return level + how + (focus ? " With Focus on, above 0 dB it stays at its level and lowers the other stems." : "")
+    }
+
+    private func draw(_ dB: Double, selected: Bool, in context: inout GraphicsContext, size: CGSize) {
+        let arcWidth: CGFloat = 2.5
+        let diameter = min(size.width, size.height) - 3
+        guard diameter > 0 else { return }
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let radius = diameter / 2 - arcWidth / 2
+        let trackStart = 135.0, trackSweep = 270.0
+        context.stroke(arc(center, radius, trackStart, trackStart + trackSweep),
+                       with: .color(.secondary.opacity(0.25)), style: StrokeStyle(lineWidth: arcWidth, lineCap: .round))
+        let middle = trackStart + trackSweep / 2
+        let end = trackStart + trackSweep * StemKnobMath.fraction(dB: dB)
+        if abs(end - middle) > 0.01 {
+            // A push up in the accent: with Focus on it is what takes the
+            // other stems down.
+            context.stroke(arc(center, radius, middle, end),
+                           with: .color(dB > 0 ? accent : Color.primary.opacity(0.75)),
+                           style: StrokeStyle(lineWidth: arcWidth, lineCap: .round))
+        }
+        let bodyRadius = radius - arcWidth
+        guard bodyRadius > 0 else { return }
+        let face = Path(ellipseIn: CGRect(x: center.x - bodyRadius, y: center.y - bodyRadius,
+                                          width: bodyRadius * 2, height: bodyRadius * 2))
+        context.fill(face, with: .color(AppTheme.raised))
+        context.stroke(face, with: .color(selected ? accent : .secondary.opacity(0.35)), lineWidth: selected ? 1.5 : 1)
+        context.draw(context.resolve(Text(StemKnobMath.label(dB: dB)).font(.caption2.monospacedDigit())), at: center)
+    }
+
+    private func arc(_ center: CGPoint, _ radius: CGFloat, _ start: Double, _ end: Double) -> Path {
+        var path = Path()
+        let steps = 24
+        for step in 0...steps {
+            let radians = (start + (end - start) * Double(step) / Double(steps)) * .pi / 180
             let point = CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
             if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }

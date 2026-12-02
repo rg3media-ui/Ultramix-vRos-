@@ -15,7 +15,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Ultramix Mix</string>
+			<string>Legacy Mix</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -32,7 +32,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>TZorr.Ultramix.mix</string>
 			<key>UTTypeDescription</key>
-			<string>Ultramix Mix</string>
+			<string>Legacy Mix</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.json</string>

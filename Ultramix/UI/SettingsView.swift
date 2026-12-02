@@ -133,7 +133,7 @@ struct SettingsView: View {
                             .disabled(accentHex == AppAccent.system)
                     }
                 }
-                Text("Tints the tempo curve, selections and Ultramix's own controls.")
+                Text("Tints the tempo curve, selections and Legacy Mix's own controls.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

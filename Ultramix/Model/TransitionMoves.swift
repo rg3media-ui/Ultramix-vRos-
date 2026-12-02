@@ -27,6 +27,14 @@ nonisolated private func fall(_ t: Double, over fraction: Double = 1) -> Double 
 
 nonisolated enum VolumeMove: String, CaseIterable, Identifiable, Codable, Sendable {
     case none, equalPower, linear, late40, late50, late75, quick, slow
+    /// An even pull of the fader: down along cos², which is close to a
+    /// straight line on the volume lane - no cliff in the last quarter, as
+    /// the equal-power fall has there. −6 dB half way.
+    case smooth
+    /// At full level until the last eighth of the transition, then out
+    /// along the same curve: two bars of a 64-beat mix. The soft ending of
+    /// a style that would otherwise cut.
+    case tail
 
     var id: String { rawValue }
 
@@ -40,8 +48,13 @@ nonisolated enum VolumeMove: String, CaseIterable, Identifiable, Codable, Sendab
         case .late75: incoming ? "Come in late (75 %)" : "Fade late (75 %)"
         case .quick: incoming ? "Quick rise" : "Quick drop"
         case .slow: incoming ? "Slow rise" : "Early fade"
+        case .smooth: incoming ? "Smooth rise" : "Smooth fade"
+        case .tail: incoming ? "Rise at the start (first eighth)" : "Fade at the end (last eighth)"
         }
     }
+
+    /// How much of the transition `tail` fades over.
+    static let tailShare = 0.125
 
     func value(_ t: Double, incoming: Bool) -> Double? {
         /// Outgoing: full until `hold`, then the equal-power fall over the
@@ -59,6 +72,16 @@ nonisolated enum VolumeMove: String, CaseIterable, Identifiable, Codable, Sendab
         case .late75: return late(0.75, t)
         case .quick: return incoming ? sin(min(t / 0.25, 1) * .pi / 2) : fall(t, over: 0.25)
         case .slow: return incoming ? t * t : (1 - t) * (1 - t)
+        case .smooth:
+            let fallen = cos(min(max(t, 0), 1) * .pi / 2)
+            return incoming ? 1 - fallen * fallen : fallen * fallen
+        case .tail:
+            // Outgoing: full to 7/8, then the smooth fall. Incoming: the
+            // same mirrored - up over the first eighth.
+            let s = incoming ? min(max(t, 0), 1) / VolumeMove.tailShare
+                             : (min(max(t, 0), 1) - (1 - VolumeMove.tailShare)) / VolumeMove.tailShare
+            let fallen = cos(min(max(s, 0), 1) * .pi / 2)
+            return incoming ? 1 - fallen * fallen : fallen * fallen
         }
     }
 }
@@ -227,9 +250,9 @@ nonisolated extension TransitionStyle {
         case .soft:
             TransitionMoves(outgoing: TransitionSide(volume: .linear), incoming: TransitionSide(volume: .linear))
         case .tape:
-            TransitionMoves(outgoing: TransitionSide(lowPass: .gentle), incoming: TransitionSide())
+            TransitionMoves(outgoing: TransitionSide(volume: .smooth, lowPass: .gentle), incoming: TransitionSide())
         case .air:
-            TransitionMoves(outgoing: TransitionSide(highPass: .gentle), incoming: TransitionSide())
+            TransitionMoves(outgoing: TransitionSide(volume: .smooth, highPass: .gentle), incoming: TransitionSide())
         case .underwater:
             TransitionMoves(outgoing: TransitionSide(volume: .late50, lowPass: .deep),
                             incoming: TransitionSide(volume: .slow))
@@ -237,20 +260,22 @@ nonisolated extension TransitionStyle {
             TransitionMoves(outgoing: TransitionSide(volume: .late40, lowPass: .quick, highPass: .quick),
                             incoming: TransitionSide())
         case .stereoDrift:
-            TransitionMoves(outgoing: TransitionSide(pan: .driftLeft), incoming: TransitionSide(pan: .centre))
+            TransitionMoves(outgoing: TransitionSide(volume: .smooth, pan: .driftLeft), incoming: TransitionSide(pan: .centre))
         case .stereoHandoff:
             TransitionMoves(outgoing: TransitionSide(volume: .late75, pan: .toLeft),
                             incoming: TransitionSide(pan: .fromRight))
         case .filterReveal:
-            TransitionMoves(outgoing: TransitionSide(), incoming: TransitionSide(volume: .quick, lowPass: .deep))
+            TransitionMoves(outgoing: TransitionSide(volume: .smooth), incoming: TransitionSide(volume: .quick, lowPass: .deep))
         case .bassSwap, .vocalHandoff, .stemBlend:
             // Both at full level through the middle; the stems do the rest.
             TransitionMoves(outgoing: TransitionSide(volume: .late50), incoming: TransitionSide(volume: .quick))
         case .vocalsOut, .vocalsDrumsOut:
             // No fade on either side: the next intro in full from the
             // start, the outgoing song's stems thinned, then its end - a
-            // hard cut.
-            TransitionMoves(outgoing: TransitionSide(volume: .none), incoming: TransitionSide(volume: .none))
+            // hard cut, or with Soft Ending (AutoMix.softEnding) what is
+            // left of it faded over the last eighth.
+            TransitionMoves(outgoing: TransitionSide(volume: AutoMix.softEnding ? .tail : .none),
+                            incoming: TransitionSide(volume: .none))
         }
     }
 }

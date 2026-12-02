@@ -31,7 +31,7 @@ struct UltramixApp: App {
     @AppStorage(UltramixApp.inspectorOnLeftKey) private var inspectorOnLeft = true
 
     var body: some Scene {
-        Window("Ultramix", id: "main") {
+        Window("Legacy Mix", id: "main") {
             Group {
                 if let session = model.activeSession, let library = model.library, let workspace = model.workspace {
                     ContentView(session: session, library: library, workspaceName: workspace.name,
@@ -66,7 +66,7 @@ struct UltramixApp: App {
                 .tint(AppAccent.color(accentHex))
         }
         .defaultSize(width: 780, height: 520)
-        Window("Ultramix Help", id: Self.helpWindow) {
+        Window("Legacy Mix Help", id: Self.helpWindow) {
             HelpView()
                 .environment(\.accent, AppAccent.color(accentHex))
                 .tint(AppAccent.color(accentHex))
@@ -76,7 +76,7 @@ struct UltramixApp: App {
         // one could not be resized - a resize edge set in AppKit was there,
         // and dragging it still moved nothing. Here the width follows the
         // form and the height is free above its minimum; the form scrolls.
-        Window("Ultramix Settings", id: Self.settingsWindow) {
+        Window("Legacy Mix Settings", id: Self.settingsWindow) {
             // The library, because one setting - converting the copies to
             // 32-bit float - is a piece of work on the open working
             // directory and not just a stored value.
@@ -97,12 +97,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// window gets the silent end of the chain when it becomes key.
     func applicationDidFinishLaunching(_ notification: Notification) {
         TitleBarDoubleClick.install()
-        for window in NSApp.windows { SilentResponder.install(in: window) }
+        for window in NSApp.windows {
+            SilentResponder.install(in: window)
+            window.backgroundColor = AppTheme.groundColor
+        }
         keyWindowObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
         ) { note in
             guard let window = note.object as? NSWindow else { return }
-            MainActor.assumeIsolated { SilentResponder.install(in: window) }
+            MainActor.assumeIsolated {
+                SilentResponder.install(in: window)
+                // The app's own ground behind every window (AppTheme).
+                window.backgroundColor = AppTheme.groundColor
+            }
         }
     }
 
@@ -334,7 +341,7 @@ struct MixCommands: Commands {
         // Replaces the system's item, which only says that no help exists.
         // Never disabled: help is for before there is a mix, too.
         CommandGroup(replacing: .help) {
-            Button("Ultramix Help") { openWindow(id: UltramixApp.helpWindow) }
+            Button("Legacy Mix Help") { openWindow(id: UltramixApp.helpWindow) }
                 .keyboardShortcut("?", modifiers: .command)
         }
     }

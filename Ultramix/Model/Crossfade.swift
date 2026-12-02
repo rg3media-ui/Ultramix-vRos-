@@ -9,8 +9,9 @@
 //
 //  How it moves is a style. The plain crossfade is equal-power - in along sin,
 //  out along cos - so two unrelated records keep their loudness through the
-//  middle instead of dipping 3 dB as a linear crossfade does. Other styles add
-//  the lane's filter or pan. Every style is written as ordinary points on the
+//  middle instead of dipping 3 dB as a linear crossfade does. The styles that
+//  add the lane's filter or pan take the outgoing record down along the
+//  smooth fade instead (TransitionMoves.swift), which has no cliff at its end. Every style is written as ordinary points on the
 //  two clips, so it can be reshaped by hand afterwards.
 //
 //  A style owns the overlap: applying one replaces the volume, pan, low-pass
@@ -95,26 +96,38 @@ nonisolated enum TransitionStyle: String, CaseIterable, Identifiable, Sendable {
 }
 
 nonisolated extension MixDocument {
-    /// Points per movement, at most, ends included.
-    static let crossfadeSteps = 16
+    /// Segments per movement, at most: five points, ends included.
+    static let crossfadeSteps = 4
     static let crossfadeGuard = 1.0 / 64
-    /// A point every this many beats - few enough to grab and reshape by
-    /// hand - plus one where a shape turns between them.
-    static let crossfadeSpacing = 4.0
+    /// A point every this many beats, up to `crossfadeSteps` segments - few
+    /// enough that reshaping a fade is one drag - plus one where a shape
+    /// turns between them.
+    static let crossfadeSpacing = 8.0
 
     /// Where a movement over `length` beats is written, as fractions of it:
     /// every `crossfadeSpacing` beats, at least the two ends and the middle,
-    /// and wherever the shape turns sharply between those - the knee of a
-    /// late fade, the top of a quick rise - so the shape survives being
-    /// drawn with few points.
+    /// at most `crossfadeSteps` segments - and wherever the shape turns
+    /// between those: the knee of a late fade, the top of a quick rise, the
+    /// start of a tail.
+    ///
+    /// A segment is bent through the shape's own value half way along it
+    /// when it is written (`write`), so a curve that is one sweep - a
+    /// smooth or equal-power fade - needs no point of its own there; only a
+    /// shape the bent segment cannot follow gets one.
     static func crossfadeTimes(length: Double, _ value: (Double) -> Double) -> [Double] {
         let steps = min(crossfadeSteps, max(2, Int((length / crossfadeSpacing).rounded())))
         var times = (0...steps).map { Double($0) / Double(steps) }
-        for knee in [0.25, 0.4, 0.5, 0.75] where !times.contains(where: { abs($0 - knee) < 1e-9 }) {
+        for knee in [0.25, 0.4, 0.5, 0.75, 0.875] where !times.contains(where: { abs($0 - knee) < 1e-9 }) {
             guard let after = times.firstIndex(where: { $0 > knee }), after > 0 else { continue }
             let (a, b) = (times[after - 1], times[after])
-            let straight = value(a) + (value(b) - value(a)) * (knee - a) / (b - a)
-            if abs(value(knee) - straight) > 0.02 { times.insert(knee, at: after) }
+            let (from, to) = (value(a), value(b))
+            // The segment as it will be bent: through the middle's value.
+            var along = (knee - a) / (b - a)
+            if abs(to - from) > 1e-9 {
+                let share = (value((a + b) / 2) - from) / (to - from)
+                if share > 0.02, share < 0.98 { along = pow(along, log(share) / log(0.5)) }
+            }
+            if abs(value(knee) - (from + (to - from) * along)) > 0.02 { times.insert(knee, at: after) }
         }
         return times
     }

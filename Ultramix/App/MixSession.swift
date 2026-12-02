@@ -63,6 +63,39 @@ final class MixSession {
         didSet { AutoMix.maxBeats = autoMixBeats }
     }
 
+    /// Soft Ending (AutoMix.softEnding): the styles that end in a hard cut
+    /// fade over the last eighth of the mix instead. Remembered on this
+    /// Mac; it is read when a mix is written, so what is already written
+    /// keeps its ending until it is written again.
+    var softEnding: Bool = AutoMix.softEnding {
+        didSet { AutoMix.softEnding = softEnding }
+    }
+
+    /// Auto Mix plans a drop of several songs pair by pair (SmartMix.swift):
+    /// how long each mix is, where it sits and in which style.
+    var smartMix: Bool = SmartMix.plans {
+        didSet { SmartMix.plans = smartMix }
+    }
+    /// A mix changes tempo inside itself: the outgoing song keeps its own
+    /// until the mix begins (`MixDocument.setMixTempo`).
+    var tempoInMix: Bool = SmartMix.tempoInMix {
+        didSet { SmartMix.tempoInMix = tempoInMix }
+    }
+    /// A drop of several songs is put in order by tempo and key first.
+    var arrangeDrop: Bool = SmartMix.arranges {
+        didSet { SmartMix.arranges = arrangeDrop }
+    }
+    /// The mix's tempo is written with a mix: only in a mix - a live set
+    /// steps its tempo where each song begins.
+    private var mixTempo: Bool { tempoInMix && !isLive }
+
+    /// A track's key, for the model - `KeyLookup`.
+    var keyLookup: KeyLookup { { [library] in library.track($0)?.key?.key } }
+
+    /// A track's sections, for the model - `SectionLookup`: the user's own
+    /// or else what the analyser has read so far.
+    var sectionLookup: SectionLookup { { [library] in library.sections(for: $0) } }
+
     /// Writes the transitions of clips just added, moved or trimmed again
     /// (`MixDocument.remix`); `before` is the mix as it was before the
     /// edit. Part of that edit's undo step. The mix only: a live set makes
@@ -72,8 +105,10 @@ final class MixSession {
         let style = autoMixStyle
         let beats = autoMixBeats
         let grids = grids
+        let sections = sectionLookup
+        let tempo = mixTempo
         perform(undoable: false, quiet: true) {
-            $0.remix(ids, from: before, style: style, maxBeats: beats, grids: grids)
+            $0.remix(ids, from: before, style: style, maxBeats: beats, sections: sections, tempoInMix: tempo, grids: grids)
         }
         // A stem style moves stems, so its songs are separated.
         if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
@@ -176,10 +211,27 @@ final class MixSession {
     /// asked to, clip by clip (TimelinePanel), never by expanding.
     func setLaneExpanded(_ lane: Int, _ expanded: Bool) {
         if expanded { expandedLanes.insert(lane) } else { expandedLanes.remove(lane) }
+        // Its stems cannot be shown on a strip: asking for them opens it.
+        if expanded { collapsedLanes.remove(lane) }
         if !expanded, let id = selection.first, document.clips.first(where: { $0.id == id })?.lane == lane {
             selectedPart = nil
         }
         prepareExpandedStems()
+    }
+
+    /// The lanes folded away to a strip (LaneGeometry.collapsedLane), to
+    /// leave the room to the others. View state, like `expandedLanes`.
+    private(set) var collapsedLanes: Set<Int> = []
+
+    /// Folds a lane to a strip, or opens it again. A folded lane shows no
+    /// stem rows; its clips stay where they are and play as before.
+    func setLaneCollapsed(_ lane: Int, _ collapsed: Bool) {
+        if collapsed {
+            if expandedLanes.contains(lane) { setLaneExpanded(lane, false) }
+            collapsedLanes.insert(lane)
+        } else {
+            collapsedLanes.remove(lane)
+        }
     }
 
     /// Which stems an expanded lane has a row for, in the stems' own order:
@@ -203,6 +255,7 @@ final class MixSession {
             shownStems = [stem]
             let used = Set(document.clips.map(\.lane))
             expandedLanes = used.isEmpty ? Set(0..<document.laneCount) : used
+            collapsedLanes.subtract(expandedLanes)
         } else if shownStems.contains(stem) {
             let rest = shownStems.filter { $0 != stem }
             if rest.isEmpty {
@@ -336,8 +389,19 @@ final class MixSession {
     var hint: String?
 
     /// How long "Mix the Selection" makes a transition: 0 is the stretch as
-    /// it was marked, else this many beats from where it starts.
-    var selectionMixBeats: Int = 0
+    /// it was marked, else this many beats - at the track's ending, or from
+    /// where the stretch starts (`selectionMixAtEnd`). Until one is chosen,
+    /// as long as a dropped track's mix. Remembered on this Mac.
+    var selectionMixBeats: Int = (UserDefaults.standard.object(forKey: "selectionMixBeats") as? Int)
+        ?? (AutoMix.maxBeats > 0 ? AutoMix.maxBeats : AutoMix.outroFallback) {
+        didSet { UserDefaults.standard.set(selectionMixBeats, forKey: "selectionMixBeats") }
+    }
+    /// Where a mix of a chosen length goes: at the ending of the track the
+    /// stretch was marked on - the mix follows the end of the song - or
+    /// from where the stretch starts. Remembered on this Mac.
+    var selectionMixAtEnd: Bool = UserDefaults.standard.object(forKey: "selectionMixAtEnd") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(selectionMixAtEnd, forKey: "selectionMixAtEnd") }
+    }
 
     /// Every lane back to the same size, and the stem rows to medium.
     func resetLaneHeights() {
@@ -410,6 +474,9 @@ final class MixSession {
     init(library: Library, live: Bool = false) {
         self.library = library
         isLive = live
+        // A mix opens with four lanes (Clip.newMixLanes); a live set keeps
+        // the two its rows are built on.
+        if !live { document = MixDocument(laneCount: Clip.newMixLanes) }
         rebuild()
         if live {
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -545,6 +612,8 @@ final class MixSession {
     struct Placement {
         let lane: Int?
         let startBeat: Double
+        /// Exactly there: not moved to where its mix begins (`addTrack`).
+        var exact = false
     }
 
     /// Songs being imported and analysed for a place on the timeline.
@@ -554,9 +623,9 @@ final class MixSession {
     /// analysed - at once if it is in the library already and analysed.
     /// False when the file is not a song that can be imported.
     @discardableResult
-    func addFile(_ url: URL, lane: Int?, startBeat: Double) -> Bool {
+    func addFile(_ url: URL, lane: Int?, startBeat: Double, exact: Bool = false) -> Bool {
         guard let id = library.importResolving([url]).first ?? nil else { return false }
-        awaitingPlacement[id] = Placement(lane: lane, startBeat: startBeat)
+        awaitingPlacement[id] = Placement(lane: lane, startBeat: startBeat, exact: exact)
         placeAwaited(id)
         return true
     }
@@ -577,19 +646,36 @@ final class MixSession {
             message = "“\(track.displayName)” could not be read, so it was not put into the mix."
         case .done:
             awaitingPlacement[trackID] = nil
-            addTrack(trackID, lane: placement.lane, startBeat: placement.startBeat)
+            addTrack(trackID, lane: placement.lane, startBeat: placement.startBeat, exact: placement.exact)
         }
     }
 
-    func addTrack(_ trackID: UUID, lane: Int? = nil, startBeat: Double? = nil) {
+    /// Puts a track into the mix: where it was dropped (`lane`,
+    /// `startBeat`), or with neither at the end of the mix.
+    ///
+    /// A drop with Auto Mix on and a length chosen snaps to its mix: over a
+    /// track that still plays, it starts where the mix begins - that many
+    /// beats before that track ends - instead of waiting there in silence
+    /// (`MixDocument.addClipAtMix`). `exact` - ⌥ held while dropping -
+    /// leaves it exactly where it was let go.
+    func addTrack(_ trackID: UUID, lane: Int? = nil, startBeat: Double? = nil, exact: Bool = false) {
         guard let grid = library.grid(for: trackID) else {
             message = "That track has no beatgrid yet - wait for its analysis to finish."
             return
         }
         var added: UUID?
         let before = document
+        let grids = grids
+        let sections = sectionLookup
+        let setting = autoMixBeats
+        let snaps = autoMix && !isLive && !exact && setting != 0
         perform { document in
-            added = try document.addClip(trackID: trackID, grid: grid, lane: lane, startBeat: startBeat, grids: grids)
+            if snaps, let lane, let startBeat {
+                added = try document.addClipAtMix(trackID: trackID, grid: grid, lane: lane, startBeat: startBeat,
+                                                  setting: setting, sections: sections, grids: grids)
+            } else {
+                added = try document.addClip(trackID: trackID, grid: grid, lane: lane, startBeat: startBeat, grids: grids)
+            }
         }
         if let added {
             // Dropped over the end of another record: that is the mix.
@@ -762,7 +848,14 @@ final class MixSession {
     func add(_ trackIDs: [UUID], mode: LibraryAddMode) {
         switch mode {
         case .plain:
-            trackIDs.forEach { addTrack($0) }
+            // Added without a place of their own - a double-click, Return -
+            // they go on the end of the mix, each with its mix planned.
+            if autoMix, smartMix, !isLive, !document.clips.isEmpty || trackIDs.count > 1,
+               trackIDs.allSatisfy({ library.grid(for: $0) != nil }) {
+                addTracksPlanned(trackIDs)
+            } else {
+                trackIDs.forEach { addTrack($0) }
+            }
         case .smart:
             addTracksSmart(trackIDs)
         case .end(let length):
@@ -898,18 +991,63 @@ final class MixSession {
     /// stretches: an outro marked on one clip and an intro on another, or
     /// one stretch (MixDocument.applyTransition). One undo step.
     func applyTransitionToRanges(_ choice: TransitionChoice? = nil) {
-        // A duration chosen in the menu: that many beats from where each
-        // stretch starts, held to its clip.
-        let beats = Double(selectionMixBeats)
         let grids = grids
+        let use = choice ?? .preset(transitionStyle)
+        // A length chosen in the menu, at the ending: the stretch says
+        // which track, and the mix goes over its end (AutoMix.swift).
+        if selectionMixBeats != 0, selectionMixAtEnd {
+            let marked = activeRanges
+            guard !marked.isEmpty else { return }
+            let setting = selectionMixBeats
+            let sections = sectionLookup
+            let tempo = mixTempo
+            perform { try $0.applyTransitionAtEnds(use, over: marked, setting: setting, sections: sections, tempoInMix: tempo, grids: grids) }
+            if case .preset(let style) = use, style.usesStems { separateForStemSwitches() }
+            return
+        }
+        // Or that many beats from where each stretch starts, held to its
+        // clip.
+        let beats = Double(selectionMixBeats)
         let ranges = activeRanges.compactMap { range -> ClipRange? in
             guard beats > 0 else { return range }
             return document.heldRange(ClipRange(clip: range.clip, start: range.start, end: range.start + beats), grids: grids)
         }
         guard !ranges.isEmpty else { return }
-        let use = choice ?? .preset(transitionStyle)
         perform { try $0.applyTransition(use, over: ranges, grids: grids) }
         if case .preset(let style) = use, style.usesStems { separateForStemSwitches() }
+    }
+
+    /// One click: `style` written at the ending of the selected tracks -
+    /// over the end of the overlap with the track after, as long as a
+    /// dropped track's mix (`MixDocument.mixEndings`). One undo step; the
+    /// style becomes the one ⇧⌘X applies next.
+    func mixSelectedEndings(_ style: TransitionStyle) {
+        let ids = selection
+        guard !ids.isEmpty else { return }
+        transitionStyle = style
+        let grids = grids
+        let sections = sectionLookup
+        let setting = autoMixBeats
+        let tempo = mixTempo
+        perform { try $0.mixEndings(of: ids, choice: .preset(style), setting: setting, sections: sections, tempoInMix: tempo, grids: grids) }
+        if style.usesStems { separateForStemSwitches() }
+    }
+
+    /// The track after the clip `id` brought in at `beat` - the start of a
+    /// section, from its menu - and the mix written from there
+    /// (`MixDocument.bringNext`). One undo step.
+    func bringNextTrack(into id: UUID, atBeat beat: Double) {
+        let grids = grids
+        let style = autoMixStyle
+        var brought: UUID?
+        let tempo = mixTempo
+        perform { brought = try $0.bringNext(into: id, atBeat: beat, style: style, tempoInMix: tempo, grids: grids) }
+        guard let brought, document.clips.contains(where: { $0.id == brought }) else { return }
+        rangeSelection = nil
+        selection = [brought]
+        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
+            separateForStemSwitches()
+        }
     }
 
     private var hasPoints: Bool { !(pointSelection?.isEmpty ?? true) }
@@ -1112,7 +1250,7 @@ final class MixSession {
     /// dropped, each of the others after the one before, overlapping it by
     /// Auto Mix's length (32 beats for the whole overlap), and every one
     /// mixed into the next as Auto Mix mixes a drop. One undo step.
-    func addTracksChained(_ ids: [UUID], lane: Int?, startBeat: Double) {
+    func addTracksChained(_ ids: [UUID], lane: Int?, startBeat: Double, exact: Bool = false) {
         guard let first = ids.first else { return }
         guard ids.allSatisfy({ library.grid(for: $0) != nil }) else {
             message = "Not every one of these tracks has a beatgrid yet - wait for their analysis to finish."
@@ -1122,10 +1260,53 @@ final class MixSession {
         let before = document
         let overlap = BeatmixLength(rawValue: autoMixBeats > 0 ? autoMixBeats : 32) ?? .beats32
         var added: [UUID] = []
+        let grids = grids
+        let sections = sectionLookup
+        let setting = autoMixBeats
+        let snaps = autoMix && !isLive && !exact && setting != 0
+        // Several songs with Auto Mix planning: each pair gets its own mix
+        // (SmartMix.swift), and the songs their order first if that is on.
+        if autoMix, smartMix, !isLive, ids.count > 1 {
+            let ordered = arrangeDrop ? arrangedForDrop(ids, atBeat: startBeat) : ids
+            let (style, tempo, structures, keys) = (autoMixStyle, mixTempo, structures, keyLookup)
+            perform { document in
+                added = []
+                guard let lead = ordered.first, let grid = library.grid(for: lead) else { return }
+                // The first where it was dropped, mixed as a single drop is.
+                let id: UUID
+                if snaps, let lane {
+                    id = try document.addClipAtMix(trackID: lead, grid: grid, lane: lane, startBeat: startBeat,
+                                                   setting: setting, sections: sections, grids: grids)
+                } else {
+                    id = try document.addClip(trackID: lead, grid: grid, lane: lane, startBeat: startBeat, grids: grids)
+                }
+                added.append(id)
+                document.remix([id], from: before, style: style, maxBeats: setting, sections: sections,
+                               tempoInMix: tempo, grids: grids)
+                for track in ordered.dropFirst() {
+                    guard let grid = library.grid(for: track) else { continue }
+                    added.append(try document.addClipPlanned(trackID: track, grid: grid, house: style, structures: structures,
+                                                             keys: keys, tempoInMix: tempo, grids: grids).id)
+                }
+            }
+            guard !added.isEmpty, document.clips.contains(where: { $0.id == added[0] }) else { return }
+            if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
+                separateForStemSwitches()
+            }
+            selection = Set(added)
+            tool = .clips
+            return
+        }
         perform { document in
             added = []
             guard let grid = library.grid(for: first) else { return }
-            added.append(try document.addClip(trackID: first, grid: grid, lane: lane, startBeat: startBeat, grids: grids))
+            // The first snaps to its mix as a single drop does (`addTrack`).
+            if snaps, let lane {
+                added.append(try document.addClipAtMix(trackID: first, grid: grid, lane: lane, startBeat: startBeat,
+                                                       setting: setting, sections: sections, grids: grids))
+            } else {
+                added.append(try document.addClip(trackID: first, grid: grid, lane: lane, startBeat: startBeat, grids: grids))
+            }
             for id in ids.dropFirst() {
                 guard let grid = library.grid(for: id) else { continue }
                 added.append(try document.addClip(trackID: id, grid: grid, beatmix: overlap, grids: grids))
@@ -1135,6 +1316,164 @@ final class MixSession {
         remix(Set(added), from: before)
         selection = Set(added)
         tool = .clips
+    }
+
+    /// Tracks put on the end of the mix one after another, each with its
+    /// mix planned (`MixDocument.addClipPlanned`) - and, several at once,
+    /// in order by tempo and key first if that is on. One undo step.
+    func addTracksPlanned(_ trackIDs: [UUID]) {
+        guard !trackIDs.isEmpty else { return }
+        let library = library
+        let grids = grids
+        let ordered = trackIDs.count > 1 && arrangeDrop ? arrangedForDrop(trackIDs, atBeat: nil) : trackIDs
+        let (style, tempo, structures, keys) = (autoMixStyle, mixTempo, structures, keyLookup)
+        var added: [UUID] = []
+        perform { document in
+            added = []
+            for track in ordered {
+                guard let grid = library.grid(for: track) else { continue }
+                added.append(try document.addClipPlanned(trackID: track, grid: grid, house: style, structures: structures,
+                                                         keys: keys, tempoInMix: tempo, grids: grids).id)
+            }
+        }
+        guard !added.isEmpty, document.clips.contains(where: { $0.id == added[0] }) else { return }
+        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
+            separateForStemSwitches()
+        }
+        selection = Set(added)
+        tool = .clips
+    }
+
+    /// A drop's songs in the order Auto Mix would play them
+    /// (`SmartMix.arranged`): on from the song the drop lands on - or, with
+    /// no place given, the song the mix ends on - and otherwise up from the
+    /// slowest.
+    private func arrangedForDrop(_ ids: [UUID], atBeat beat: Double?) -> [UUID] {
+        let grids = grids
+        let entries = ids.compactMap { id in
+            library.grid(for: id).map { SmartMix.Entry(id: id, bpm: $0.bpm, key: library.track(id)?.key?.key) }
+        }
+        guard entries.count == ids.count else { return ids }
+        let under = document.clips
+            .compactMap { clip in document.geometry(clip, grids).map { (clip, $0) } }
+            .filter { placed in beat.map { placed.1.start < $0 && $0 < placed.1.end } ?? true }
+            .max { $0.1.end < $1.1.end }
+        let reference = under.flatMap { clip, _ in
+            grids(clip.trackID).map { MixMatch.Reference(bpm: clip.targetBPM ?? $0.bpm, key: library.track(clip.trackID)?.key?.key) }
+        }
+        return SmartMix.arranged(entries, after: reference)
+    }
+
+    // MARK: - The order of the songs
+
+    /// Puts the song `id` where it was let go - `beat`, its left edge - in
+    /// the order of the mix: the songs that start before that stay before
+    /// it, the rest make room (`MixDocument.reorder`). `before` is the mix
+    /// as it was when the drag began; the drag's own move is undone first.
+    func reorderSong(_ id: UUID, toBeat beat: Double, from before: MixDocument) {
+        let grids = grids
+        let order = before.songOrder(grids)
+        let index = order.firstIndex { other in
+            other != id && (before.clips.first { $0.id == other }.flatMap { before.geometry($0, grids)?.start } ?? 0) > beat
+        } ?? order.count
+        reorderSong(id, toIndex: index, from: before, undoable: false)
+    }
+
+    /// One place earlier (-1) or later (1) in the order.
+    func moveSong(_ id: UUID, by step: Int) {
+        let order = document.songOrder(grids)
+        guard let from = order.firstIndex(of: id) else { return }
+        let index = step < 0 ? from - 1 : from + 2
+        guard index >= 0, index <= order.count else { return }
+        reorderSong(id, toIndex: index, from: document, undoable: true)
+    }
+
+    private func reorderSong(_ id: UUID, toIndex index: Int, from before: MixDocument, undoable: Bool) {
+        let grids = grids
+        let (style, tempo) = (autoMixStyle, mixTempo)
+        let beats = autoMixBeats > 0 ? autoMixBeats : 32
+        let structures: StructureLookup? = smartMix ? self.structures : nil
+        let keys = keyLookup
+        perform(undoable: undoable) { document in
+            var attempt = before
+            try attempt.reorder(id, toIndex: index, style: style, beats: beats, structures: structures, keys: keys,
+                                tempoInMix: tempo, grids: grids)
+            document = attempt
+        }
+        if document.clips.contains(where: { $0.automation.transitions.contains { $0.style?.usesStems ?? false } }) {
+            separateForStemSwitches()
+        }
+        selection = [id]
+    }
+
+    // MARK: - Going through the mixes
+
+    /// The mix the playhead is in, or else the next one after it - what S
+    /// and P work on when no mix is picked.
+    private func markAtPlayhead() -> PlacedMark? {
+        let marks = document.placedMarks(grids).sorted { $0.start < $1.start }
+        if let picked = selectedMark, let mark = marks.first(where: { $0.ref == picked }) { return mark }
+        let here = playheadBeat()
+        return marks.first { $0.start <= here + 0.01 && here < $0.end } ?? marks.first { $0.start > here }
+    }
+
+    /// S and ⇧S: the mix at the playhead in the next style, or the one
+    /// before - a mix heard and found wanting is changed without the hand
+    /// leaving the keys. Returns the style it now has.
+    @discardableResult
+    func cycleMixStyle(_ step: Int) -> TransitionStyle? {
+        guard let mark = markAtPlayhead(), !mark.locked else { return nil }
+        let all = TransitionStyle.allCases
+        let current = mark.style.flatMap { all.firstIndex(of: $0) }
+        let next = all[((current ?? (step > 0 ? -1 : 0)) + step + all.count) % all.count]
+        selection = []
+        selectedMark = mark.ref
+        autoCrossfade(next)
+        hint = "This mix: \(next.title). S for the next style, ⇧S for the one before, P to hear it round."
+        return next
+    }
+
+    /// The stretch being played round and round, in timeline beats: a mix
+    /// with a bar or two either side, while P has it on.
+    private(set) var audition: ClosedRange<Double>?
+    private var auditionTimer: Timer?
+    /// How much is heard before and after a mix that is played round.
+    static let auditionLead = 8.0
+
+    /// P: plays the mix at the playhead round and round, from two bars
+    /// before it to two bars after; P again, or Space, stops the round.
+    func toggleAudition() {
+        if audition != nil {
+            stopAudition()
+            return
+        }
+        guard let mark = markAtPlayhead() else {
+            hint = "No mix here to play round - put the playhead on one, or before one."
+            return
+        }
+        let range = max(0, mark.start - Self.auditionLead)...(mark.end + Self.auditionLead)
+        audition = range
+        seek(toBeat: range.lowerBound)
+        if !isPlaying { togglePlay() }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let range = self.audition else { return }
+                if !self.isPlaying {
+                    self.stopAudition()
+                } else if self.playheadBeat() >= range.upperBound {
+                    self.seek(toBeat: range.lowerBound)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        auditionTimer = timer
+        hint = "Playing this mix round. P or Space stops; S changes its style while it plays."
+    }
+
+    func stopAudition() {
+        auditionTimer?.invalidate()
+        auditionTimer = nil
+        audition = nil
     }
 
     /// Pastes what was copied with its start at the playhead, on the grid's
@@ -1373,6 +1712,45 @@ final class MixSession {
         separateForStemSwitches()
     }
 
+    /// The knob picked in the lane headers, lit there. View state.
+    var selectedKnob: KnobPick?
+
+    /// Picks one of a lane's two knobs, and shows the lane of curves it
+    /// turns: the timeline goes to the knob's own tool - LPF, HPF, Pan or
+    /// Volume - where that curve is drawn on every clip.
+    func pickKnob(slot: Int, function: KnobFunction) {
+        selectedKnob = .lane(slot: slot)
+        let wanted: TimelineTool = switch function {
+        case .lowPass: .lowPass
+        case .highPass: .highPass
+        case .pan: .pan
+        case .volume: .volume
+        }
+        if tool != wanted { tool = wanted }
+    }
+
+    /// Picks a lane's stem knob, and shows that stem's row under the lane's
+    /// clips: the lane is opened to its stems, the stem's row is among
+    /// them, and the timeline is in the clip tool, where a stem's row is
+    /// its level lane.
+    func pickStemKnob(lane: Int, _ stem: Stem) {
+        selectedKnob = .stem(lane: lane, stem)
+        if !shownStems.contains(stem) { shownStems = Stem.allCases.filter { shownStems.contains($0) || $0 == stem } }
+        if !expandedLanes.contains(lane) { setLaneExpanded(lane, true) }
+        if tool != .clips { tool = .clips }
+    }
+
+    /// Sets the level of a lane's stem, for every clip on the lane. Not an
+    /// undo step of its own: a turn of the knob is one, begun with
+    /// `beginGesture`.
+    func setStemGain(_ lane: Int, _ stem: Stem, dB: Double) {
+        perform(undoable: false) { $0.lanes[lane].setStemGain(stem, dB) }
+    }
+
+    /// After a turn of a stem knob: the lane's songs are separated if the
+    /// levels now need their stems.
+    func endStemGain() { separateForStemSwitches() }
+
     /// A lane's stem soloed or let go of. Across the mix, as a lane's solo
     /// is: while any stem is soloed, only soloed stems are heard.
     func toggleStemSolo(_ lane: Int, _ stem: Stem) {
@@ -1405,10 +1783,17 @@ final class MixSession {
     /// lane silenced as a whole needs no stems and starts nothing.
     private func separateForStemSwitches() {
         let document = document
+        // In the order the songs play: the stems the mix needs first are
+        // ready first, and twenty songs dropped at once do not all wait on
+        // whichever the set happened to hand over.
+        let grids = grids
+        var seen = Set<UUID>()
         let needed = document.clips
             .filter { !$0.muted && document.playedParts($0).playsStems && !library.hasStems($0.trackID) }
+            .sorted { (document.geometry($0, grids)?.start ?? 0) < (document.geometry($1, grids)?.start ?? 0) }
             .map(\.trackID)
-        if !needed.isEmpty { library.separate(Set(needed)) }
+            .filter { seen.insert($0).inserted }
+        if !needed.isEmpty { library.separate(needed) }
     }
 
     /// Mute and solo resolved into the renderer's lane mask: a lane is heard
@@ -1441,6 +1826,7 @@ final class MixSession {
         liveOrder = liveOrder.filter { lanes.contains($0) }
         liveOrder += lanes.filter { !liveOrder.contains($0) }
         expandedLanes = expandedLanes.filter { lanes.contains($0) }
+        collapsedLanes = collapsedLanes.filter { lanes.contains($0) }
     }
 
     /// "+ Lane": an empty lane under the others, one undo step.
@@ -1455,10 +1841,12 @@ final class MixSession {
         let before = document.lanes.count
         let order = liveOrder
         let expanded = expandedLanes
+        let collapsed = collapsedLanes
         perform { try $0.removeLane(lane) }
         guard document.lanes.count < before else { return }
         liveOrder = order.filter { $0 != lane }.map { $0 > lane ? $0 - 1 : $0 }
         expandedLanes = Set(expanded.filter { $0 != lane }.map { $0 > lane ? $0 - 1 : $0 })
+        collapsedLanes = Set(collapsed.filter { $0 != lane }.map { $0 > lane ? $0 - 1 : $0 })
     }
 
     var liveSubtitle: String {
@@ -1519,7 +1907,27 @@ final class MixSession {
 
     // MARK: - Engine
 
+    /// The grid each song of the mix had when its clips were last placed
+    /// against it: what `gridChanged` compares a new one with.
+    private var gridStamps: [UUID: GridStamp] = [:]
+
+    /// A track's grid may have changed - an analysis finished, a correction
+    /// was made. Its clips are kept where they were (GridRebase.swift);
+    /// called before the mix is built again.
+    func gridChanged(_ id: UUID) {
+        guard let grid = library.grid(for: id) else { return }
+        let stamp = GridStamp(grid)
+        if let old = gridStamps[id], old != stamp, document.clips.contains(where: { $0.trackID == id }) {
+            perform(undoable: false, quiet: true) { $0.rebase(track: id, from: old, to: grid) }
+        }
+        gridStamps[id] = stamp
+    }
+
     func rebuild() {
+        // The grids the clips now stand on, for the songs not yet noted.
+        for id in Set(document.clips.map(\.trackID)) where gridStamps[id] == nil {
+            if let grid = library.grid(for: id) { gridStamps[id] = GridStamp(grid) }
+        }
         let document = document
         let grids = grids
         let library = library
@@ -1782,7 +2190,7 @@ final class MixSession {
 
     func newMix() {
         engine.pause()
-        document = MixDocument()
+        document = MixDocument(laneCount: isLive ? Clip.defaultLanes : Clip.newMixLanes)
         fileURL = nil
         isDirty = false
         selection = []
@@ -1798,12 +2206,20 @@ final class MixSession {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
-            let loaded = try MixDocument.load(from: Data(contentsOf: url))
+            var loaded = try MixDocument.load(from: Data(contentsOf: url))
             for reference in loaded.tracks { library.adopt(reference) }
+            // A song whose grid was read again since the mix was saved: its
+            // clips stay where they were put (GridRebase.swift).
+            var rebased = false
+            for reference in loaded.tracks {
+                guard let stamp = reference.grid, let grid = library.grid(for: reference.id) else { continue }
+                if loaded.rebase(track: reference.id, from: stamp, to: grid) { rebased = true }
+            }
             engine.pause()
             document = loaded
             fileURL = url
-            isDirty = false
+            isDirty = rebased
+            gridStamps = [:]
             selection = []
             history.clear()
             refreshUndo()
@@ -1937,4 +2353,10 @@ final class MixSession {
             return ClipLoudness.effectiveGainDB(clip, grid: grid, profile: profiles[clip.trackID], target: target)
         }
     }
+}
+
+/// A knob in a lane's header: one of its two, by slot, or a stem's.
+enum KnobPick: Equatable {
+    case lane(slot: Int)
+    case stem(lane: Int, Stem)
 }

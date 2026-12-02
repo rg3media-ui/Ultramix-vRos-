@@ -23,6 +23,10 @@ import Foundation
 nonisolated struct TrackReference: Codable, Sendable, Equatable {
     var id: UUID
     var path: String
+    /// The song's tempo and bar one as the mix was saved (GridRebase.swift):
+    /// what its clips' places were worked out against. Nil in a mix saved
+    /// before there was such a stamp; an older build passes over the key.
+    var grid: GridStamp? = nil
 }
 
 nonisolated struct MixDocument: Codable, Sendable, Equatable {
@@ -138,11 +142,11 @@ nonisolated struct MixDocument: Codable, Sendable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if let format = try c.decodeIfPresent(String.self, forKey: .format), format != Self.format {
-            throw EditError("This is not an Ultramix mix.")
+            throw EditError("This is not a Legacy Mix file.")
         }
         let version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         if version > Self.formatVersion {
-            throw EditError("This mix was saved by a newer version of Ultramix.")
+            throw EditError("This mix was saved by a newer version of Legacy Mix.")
         }
         projectBPM = try c.decodeIfPresent(Double.self, forKey: .projectBPM) ?? 124
         clips = try c.decodeIfPresent([Clip].self, forKey: .clips) ?? []
