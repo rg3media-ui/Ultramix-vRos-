@@ -33,8 +33,9 @@ struct ClipDrawItem {
     let outOfRange: Bool
     let gainDB: Double
     let pitch: PitchShift
-    let anchorBeat: Int
-    /// In the clip's own beats; add `anchorBeat` for the timeline.
+    /// The clip's bar one on the timeline, exactly (Clip.origin).
+    let origin: Double
+    /// In the clip's own beats; add `origin` for the timeline.
     let automation: ClipAutomation
     /// Its stems as they play - the lane's stem switches on top - drawn as
     /// rows under it when its lane is expanded.
@@ -192,7 +193,7 @@ struct TimelineSnapshot {
                 waveform: library.waveforms[clip.trackID],
                 selected: session.selection.contains(clip.id), muted: clip.muted,
                 locked: clip.locked, looping: clip.looping, outOfRange: outOfRange.contains(clip.id), gainDB: clip.gainDB,
-                pitch: clip.pitch, anchorBeat: clip.anchorBeat, automation: clip.automation,
+                pitch: clip.pitch, origin: clip.origin, automation: clip.automation,
                 parts: session.document.playedParts(clip), expanded: session.expandedLanes.contains(clip.lane),
                 stemWaveforms: library.stemWaveforms[clip.trackID], separating: library.separating[clip.trackID],
                 separated: track.stems?.isCurrent == true,
@@ -647,8 +648,8 @@ enum TimelineDrawing {
             inner.stroke(seams, with: .color(color.opacity(0.8)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         }
         var title = clip.title
-        // A gain is invisible in the waveform, which is drawn from the file;
-        // the title is where a clip that plays quieter says so.
+        // A gain makes the waveform taller or lower (see `waveform`), but
+        // by how much it does not say; the title does.
         if clip.gainDB != 0 { title = String(format: "%+.0f dB · ", clip.gainDB) + title }
         // So is a key shift.
         if !clip.pitch.isNone { title = "Key \(clip.pitch.label) · " + title }
@@ -779,20 +780,25 @@ enum TimelineDrawing {
     private static func waveform(_ context: inout GraphicsContext, _ segment: ClipSegment, _ waveform: Waveform?,
                                  _ clip: ClipDrawItem, _ rect: CGRect, _ color: Color, _ size: CGSize,
                                  _ layout: TimelineLayout) {
+        // The clip's own gain is drawn: a track turned up stands taller,
+        // one turned down lower, so two tracks trimmed to match look it.
+        // (Not a loudness target's correction, which is worked out as the
+        // mix plays, and not the volume line, which is drawn as a line.)
+        let gain = Float(pow(10, clip.gainDB / 20))
         // A warped track: each stretch between two markers at its own tempo.
         guard let grid = clip.warped else {
-            self.waveform(&context, segment, sourceBPM: clip.sourceBPM, waveform, rect, color, size, layout)
+            self.waveform(&context, segment, sourceBPM: clip.sourceBPM, waveform, rect, color, size, layout, gain: gain)
             return
         }
         for piece in grid.pieces(of: segment) {
             self.waveform(&context, ClipSegment(start: piece.start, end: piece.end, fileStart: piece.fileStart),
-                          sourceBPM: piece.bpm, waveform, rect, color, size, layout)
+                          sourceBPM: piece.bpm, waveform, rect, color, size, layout, gain: gain)
         }
     }
 
     private static func waveform(_ context: inout GraphicsContext, _ segment: ClipSegment, sourceBPM: Double,
                                  _ waveform: Waveform?, _ rect: CGRect, _ color: Color, _ size: CGSize,
-                                 _ layout: TimelineLayout) {
+                                 _ layout: TimelineLayout, gain: Float = 1) {
         guard let waveform else { return }
         let framesPerBeat = 60 / sourceBPM * AudioFrames.sampleRate
         let framesPerPixel = framesPerBeat / layout.pixelsPerBeat
@@ -824,6 +830,12 @@ enum TimelineDrawing {
                     low = min(low, level.minL[i], level.minR[i])
                     rms = max(rms, level.rmsL[i], level.rmsR[i])
                 }
+                if gain != 1 {
+                    // Held to the row: a track pushed far up fills it.
+                    high = min(high * gain, 1)
+                    low = max(low * gain, -1)
+                    rms = min(rms * gain, 1)
+                }
                 peaks.addRect(CGRect(x: px, y: middle - CGFloat(high) * half, width: 1,
                                      height: max(1, CGFloat(high - low) * half)))
                 body.addRect(CGRect(x: px, y: middle - CGFloat(rms) * half, width: 1,
@@ -841,19 +853,24 @@ enum TimelineDrawing {
                                    _ snapshot: TimelineSnapshot, _ layout: TimelineLayout) {
         for kind in AutomationKind.allCases {
             let active = snapshot.tool.kind == kind
-            // In the clip tool only a drawn volume curve is shown, faintly:
-            // enough to see that a fade is there without cluttering.
+            // With the clips showing the volume is on them all the same: a
+            // level is set and a fade drawn without going anywhere for it.
             guard active || (snapshot.tool == .clips && kind == .volume) else { continue }
             for clip in snapshot.clips {
                 for part in clip.rows {
                     let drawn = clip.automation(part)
-                    // A stem's row is its level lane: in the clip tool its
-                    // volume curve is live, points and all, so a stem's
-                    // level is drawn without changing tools.
-                    let live = active || (snapshot.tool == .clips && kind == .volume && part != nil)
+                    // Live, points and all: a stem's row is its level lane,
+                    // and the clip's own row carries its volume line - the
+                    // line and its dots, without the Volume lane's guide
+                    // and bands, which would sit on the waveform of every
+                    // clip. A lane folded to a strip has no room for dots:
+                    // there only a drawn curve shows, faintly.
+                    let onClips = snapshot.tool == .clips && kind == .volume
+                    let live = active || (onClips && (part != nil || !layout.collapsed.contains(clip.lane)))
                     guard live || !drawn.nodes(kind).isEmpty
                             || drawn.gestures.contains(where: { $0.kind == kind }) else { continue }
-                    clipAutomation(&context, clip, part: part, kind: kind, active: live, size, snapshot, layout)
+                    clipAutomation(&context, clip, part: part, kind: kind, active: live,
+                                   plain: !active && part == nil, size, snapshot, layout)
                 }
             }
         }
@@ -869,14 +886,14 @@ enum TimelineDrawing {
     /// to its width, the nodes to its visible span. What a trim hid stays
     /// stored, but it is neither heard nor shown.
     private static func clipAutomation(_ context: inout GraphicsContext, _ clip: ClipDrawItem, part: Stem?,
-                                       kind: AutomationKind, active: Bool, _ size: CGSize,
+                                       kind: AutomationKind, active: Bool, plain: Bool = false, _ size: CGSize,
                                        _ snapshot: TimelineSnapshot, _ layout: TimelineLayout) {
         let lane = clip.lane
         let rect = layout.rect(for: clip.geometry, lane: lane)
         let x0 = max(rect.minX, 0)
         let x1 = min(rect.maxX, size.width)
         guard x1 > x0 else { return }
-        let anchor = Double(clip.anchorBeat)
+        let anchor = clip.origin
         let span = clip.geometry.start...clip.geometry.end
         let color = snapshot.laneColors[lane]
         let curve = part.map { snapshot.partCurves[lane][$0.rawValue].curve(kind) } ?? snapshot.curves[lane].curve(kind)
@@ -889,7 +906,7 @@ enum TimelineDrawing {
         var inner = context
         inner.clip(to: Path(CGRect(x: x0, y: laneRect.minY, width: x1 - x0, height: laneRect.height)))
 
-        if active {
+        if active, !plain {
             // A stem's volume rests where the clip's does: the curve is a
             // change on top of its level, and at rest it is none.
             let rest = y(kind == .volume && part == nil ? 0 : kind.restValue)
@@ -929,11 +946,11 @@ enum TimelineDrawing {
             if x >= x1 { break }
             x = min(x + 2, x1)
         }
-        inner.stroke(path, with: .color(active ? Color.primary.opacity(0.85) : color.opacity(0.55)),
-                     lineWidth: active ? 1.6 : 1)
+        inner.stroke(path, with: .color(active ? Color.primary.opacity(plain ? 0.7 : 0.85) : color.opacity(0.55)),
+                     lineWidth: active ? (plain ? 1.3 : 1.6) : 1)
 
         guard active else { return }
-        let radius: CGFloat = part == nil ? 4 : 3
+        let radius: CGFloat = part == nil ? (plain ? 3.5 : 4) : 3
         for node in drawn.nodes(kind) where span.contains(node.beat + anchor) {
             let point = CGPoint(x: layout.x(node.beat + anchor), y: y(node.value))
             guard point.x > -6, point.x < size.width + 6 else { continue }

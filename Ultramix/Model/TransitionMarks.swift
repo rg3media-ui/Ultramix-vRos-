@@ -112,7 +112,7 @@ nonisolated extension MixDocument {
         var result: [PlacedMark] = []
         for clip in clips {
             guard let shape = geometry(clip, grids) else { continue }
-            let anchor = Double(clip.anchorBeat)
+            let anchor = clip.origin
             for mark in clip.automation.transitions {
                 let (start, end) = (anchor + mark.start, anchor + mark.end)
                 guard end > shape.start + 1e-6, start < shape.end - 1e-6 else { continue }
@@ -149,7 +149,7 @@ nonisolated extension MixDocument {
             throw EditError("Both clips of the transition are locked.")
         }
         write(.preset(style), transition, from: start, to: end)
-        let anchor = Double(clips[owner].anchorBeat)
+        let anchor = clips[owner].origin
         let mark = TransitionMark(start: start - anchor, end: end - anchor, style: style)
         clips[owner].automation.transitions.append(mark)
         return MarkRef(clip: clips[owner].id, id: mark.id)
@@ -172,7 +172,7 @@ nonisolated extension MixDocument {
             throw EditError("A transition has to lie over two clips that overlap on different lanes.")
         }
         let mark = clips[i].automation.transitions[k]
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (oldStart, oldEnd) = (anchor + mark.start, anchor + mark.end)
         if let old = self.transition(over: oldStart, oldEnd, grids: grids) {
             for id in [old.outgoing, old.incoming] { clearAutomation(clip: id, from: oldStart, to: oldEnd) }
@@ -188,7 +188,7 @@ nonisolated extension MixDocument {
         guard let owner = editable(transition.incoming) ?? editable(transition.outgoing) else {
             throw EditError("Both clips of the transition are locked.")
         }
-        let ownerAnchor = Double(clips[owner].anchorBeat)
+        let ownerAnchor = clips[owner].origin
         clips[owner].automation.transitions.append(
             TransitionMark(id: mark.id, start: start - ownerAnchor, end: end - ownerAnchor, choice: choice))
         return MarkRef(clip: clips[owner].id, id: mark.id)
@@ -203,7 +203,7 @@ nonisolated extension MixDocument {
     /// was there; the mark keeps what it was given.
     mutating func apply(_ choice: TransitionChoice, toMark ref: MarkRef, grids: GridLookup) throws {
         guard let (i, k) = locate(ref) else { throw EditError("That transition is gone.") }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let mark = clips[i].automation.transitions[k]
         // What a stem style wrote on the stems goes before the bar is given
         // another style; a stem style again writes its own anew.
@@ -230,7 +230,7 @@ nonisolated extension MixDocument {
     mutating func removeMark(_ ref: MarkRef, grids: GridLookup) throws {
         guard let (i, k) = locate(ref) else { throw EditError("That transition is gone.") }
         guard !clips[i].locked else { throw EditError("The clip is locked.") }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let mark = clips[i].automation.transitions.remove(at: k)
         let (start, end) = (anchor + mark.start, anchor + mark.end)
         if let style = mark.style, style.usesStems, let old = transition(over: start, end, grids: grids) {
@@ -247,13 +247,13 @@ nonisolated extension MixDocument {
     mutating func setMark(over transition: Transition, style: TransitionStyle?) {
         for id in [transition.outgoing, transition.incoming] {
             guard let i = editable(id) else { continue }
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             clips[i].automation.transitions.removeAll {
                 anchor + $0.end > transition.start + 1e-6 && anchor + $0.start < transition.end - 1e-6
             }
         }
         guard let owner = editable(transition.incoming) ?? editable(transition.outgoing) else { return }
-        let anchor = Double(clips[owner].anchorBeat)
+        let anchor = clips[owner].origin
         clips[owner].automation.transitions.append(
             TransitionMark(start: transition.start - anchor, end: transition.end - anchor, style: style))
     }
@@ -351,7 +351,7 @@ nonisolated extension MixDocument {
     /// rhythm: it starts on its next whole cycle. A locked clip is left alone.
     mutating func clearAutomation(clip id: UUID, from start: Double, to end: Double) {
         guard let i = editable(id) else { return }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let margin = Self.crossfadeGuard + 1e-9
         let (low, high) = (start - anchor - margin, end - anchor + margin)
         for kind in AutomationKind.allCases {

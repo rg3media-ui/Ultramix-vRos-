@@ -116,8 +116,9 @@ struct HelpView: View {
             HelpKeys([
                 ("Toolbar", "Mix | Live; the transport - go to start, play, Rec - and one readout of bar, time and BPM, and beside it the output level in dBFS and LUFS-S, all in the middle; at the right the inspector switch."),
                 ("Left", "The library, as a sidebar. The sidebar button in the toolbar shows and hides it."),
-                ("Timeline bar", "Above the ruler: the **tool** (Clips, Volume, Pan, LPF, HPF), the Move mode, Follow Playhead and zoom."),
-                ("Middle", "The ruler, the **tempo** lane (› folds it to a strip) and the lanes, numbered from **1**, each with mute (M), solo (S), its stems (›) and two knobs. A new mix starts with four lanes: tracks added from the library take turns on Lane 1 and 2, and 3 and 4 are free for whatever you put over them. The two small arrows before a lane's name fold it away to a strip that still shows its clips' names - it plays on, and the other lanes get the room; the arrows on the strip open it again. **+ Lane** under the last one adds another, up to six, and **− Lane** beside it removes the bottom lane while it is empty (two always stay). Click a lane's coloured edge to change its colour."),
+                ("Timeline bar", "Above the ruler: the stems' rows, the Grid, Auto Mix, Follow Playhead and zoom - and, while a lane of curves is showing, how a drag draws on it and **Done**."),
+                ("Show (beside the ruler)", "**VOL**, **PAN**, **LPF**, **HPF** at the top of the lane headers: click one to show that curve on every track and draw on it, click it again to put it away. The volume line is on the tracks all the time."),
+                ("Middle", "The ruler, the **tempo** lane (› folds it to a strip) and the lanes, numbered from **1**, each with mute (M), solo (S), its stems (›) and three knobs - filter, volume and pan (a low lane shows the first two). A new mix starts with four lanes: tracks added from the library take turns on Lane 1 and 2, and 3 and 4 are free for whatever you put over them. The two small arrows before a lane's name fold it away to a strip that still shows its clips' names - it plays on, and the other lanes get the room; the arrows on the strip open it again. **+ Lane** under the last one adds another, up to six, and **− Lane** beside it removes the bottom lane while it is empty (two always stay). Click a lane's coloured edge to change its colour."),
                 ("Inspector", "The selected clip in sections - Grid, Tempo, Level, Key, Transition - with Loop and Mute. Beside the timeline on its left; View › Inspector on the Left off puts it at the window's right edge. Shown and hidden with the inspector button."),
                 ("Beatgrid drawer", "Opened under the timeline for one track, with its own header, controls, waveform, cue points and loop marking; E folds it to a bar and back, Done closes it. See Beatgrid and BPM."),
                 ("Status line", "At the bottom: how many clips and how long the mix is, and what is selected."),
@@ -189,7 +190,7 @@ struct HelpView: View {
                 ("Click in empty space", "Move the playhead there, and clear the selection."),
                 ("⇧-click", "Add a clip to the selection, or take it out."),
                 ("Double-click a clip", "Open its track's beatgrid."),
-                ("Drag a clip", "Move it - to the nearest step of the Move mode (a bar line in Full), and to another lane. The whole selection moves together, with the automation drawn on it. A locked clip, or one in the selection, does not move."),
+                ("Drag a clip", "Move it - to the nearest step of the Grid (a bar line on Bar, anywhere on Free or with ⌘ held), and to another lane. The whole selection moves together, with the automation drawn on it. A locked clip, or one in the selection, does not move."),
                 ("Drag a clip's edge", "Trim it, on quarter beats. On a looping clip the edge extends the loop."),
                 ("Drag in empty space", "Nothing - no rectangle, and the playhead stays."),
                 ("Click or drag the ruler", "Move the playhead."),
@@ -202,14 +203,14 @@ struct HelpView: View {
                 ("⌫  /  ⌘⌫", "Delete the selected clips - with the automation drawn on them, including what lies over their trimmed-away part."),
                 ("⌥⌫", "Delete only the automation drawn on the selected clips, including what lies over their trimmed-away part; the clips stay."),
                 ("← →", "Scroll the timeline; ⇧ scrolls a whole screen."),
-                ("⌥← ⌥→", "Move the selected clips a beat, whatever the Move mode. With no clip selected, or a locked clip among them: nothing."),
+                ("⌥← ⌥→", "Move the selected clips a beat - or half or a quarter of one, with the Grid on 1/8 or 1/16 (a quarter with Free). With no clip selected, or a locked clip among them: nothing."),
                 ("B  /  ⌘T", "Split the selected clips at the playhead, on the nearest beat."),
                 ("⌘D", "Duplicate: to the lane below, above, or next to it."),
                 ("L  /  ⌘L", "Loop on or off."),
                 ("M  /  ⌃⌘M", "Mute the clip - or, with a stem row picked (expanded lane), only that stem."),
                 ("⇧⌘X", "Apply the current transition to the selection's overlaps - or to every transition, with nothing selected."),
                 ("Locked (inspector)", "Lock the selected clip: it cannot be dragged, nudged or moved to another lane, and its automation cannot be changed - no points placed, moved or deleted, no movements drawn, ⌥⌫ leaves it, a transition writes only the other clip, and a beatmix adds the next track without fading it. It shows a lock in its title. Trim, gain, tempo, loop, mute, split and delete still work. Saved with the mix; a split or duplicate keeps it. To guard only against moving clips, set Move to Off."),
-                ("Move (timeline bar)", "What dragging a clip snaps to, for every clip: Off - dragging does not move clips; Free - any beat; Half - every half bar; Full - bar lines. Remembered on this Mac."),
+                ("Grid (timeline bar)", "What a dragged clip's bar one lands on, for every clip: Bar, Half Bar, Beat, 1/8 (half a beat), 1/16 (a quarter beat), or Free - exactly where you let go. Off: dragging does not move clips. Hold ⌘ while dragging to move freely for that drag; G (or ⌘4) switches between Free and the grid you had. Remembered on this Mac. A clip placed off the beat keeps its automation with it, and saves and reopens where it was."),
                 ("Gain − / + (inspector)", "Make the selected clip quieter or louder, 1 dB per click, from −24 to +12 dB. 0 dB plays it as it is. The gain comes before the lane's volume, pan and filters, so fades drawn on it keep working, and a split or duplicate keeps it. A clip with a gain shows it in its title. With the loudness target on, the gain is an offset from the target."),
                 ("Transpose − / + (inspector)", "Play the selected clip a semitone lower or higher, up to six either way. Its length, beatgrid and curves stay exactly as they are - only the pitch moves. Beside the number, the key it then plays in, as a Camelot code, when the track's key is known. The shift is rendered once in the background (a second or two for a track) and kept in the cache; until it is ready the clip plays unshifted, and a bounce waits for it. A split or duplicate keeps it, and the clip's title shows it."),
                 ("Fine − / + (inspector)", "Tune the selected clip in cents, 5 per click, up to 50 either way - for a record a little off concert pitch, alone or on top of a key shift. Rendered together with the key shift, the same way; the Camelot code beside Transpose does not change."),
@@ -268,9 +269,9 @@ struct HelpView: View {
 
     private var automation: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HelpText("Choose **Volume**, **Pan**, **LPF** or **HPF** as the tool to draw on a clip. Automation belongs to the clip and exists only inside it: it moves with the clip, to another lane too, is copied with it, and is deleted with it. Outside every clip a lane rests at −4 dB, centre, both filters out. A point dragged past a clip's edge stops on the edge. Trimming a clip hides the automation over the cut-off part, and extending the clip again brings it back. **LPF** is a low-pass: at the top it is open, lower down it closes towards 90 Hz. **HPF** is a high-pass: at the bottom it is off, higher up it cuts from below, up to 12 kHz. A clip can have both - a band. (Mixes saved before 2026-09-21 had one filter for both; they open without it.)")
+            HelpText("The **volume line** is always on a track: drag one of its dots, or drag the line up or down to pull a new dot out of it; ⌥-click removes a dot, a double-click puts it back at rest, and a click on the number beside it lets you type the level. For the rest click **VOL**, **PAN**, **LPF** or **HPF** under **Show**, at the top of the lane headers (or a lane's knob): that curve comes up on every track, a click anywhere on a track adds a dot, a drag across empty space selects several, and the bar above offers Step, Sine and Triangle to draw a repeating movement. Click the same switch again, **Done**, or press A to put it away. Automation belongs to the clip and exists only inside it: it moves with the clip, to another lane too, is copied with it, and is deleted with it. Outside every clip a lane rests at −4 dB, centre, both filters out. A point dragged past a clip's edge stops on the edge. Trimming a clip hides the automation over the cut-off part, and extending the clip again brings it back. **LPF** is a low-pass: at the top it is open, lower down it closes towards 90 Hz. **HPF** is a high-pass: at the bottom it is off, higher up it cuts from below, up to 12 kHz. A clip can have both - a band. (Mixes saved before 2026-09-21 had one filter for both; they open without it.)")
             HelpHeading("Recording the knobs")
-            HelpText("Switch on **Rec** (the red circle beside Play, or ⌘R) and play the mix: a lane knob you turn - with the mouse or a MIDI controller - writes its movement into the clip under the playhead on its lane, as LPF, HPF, Pan or Volume points over the lane's whole range. It writes while you turn it, and half a second after you stop it lets go and the curve returns to what was drawn there before (Touch). Only inside a clip; a locked clip is not written. While Rec is on you hear the knobs through the automation they write, and when the mix stops the knobs you turned go back to neutral, so nothing counts twice. One run from Play to Stop is one Undo.")
+            HelpText("Switch on **Rec** (the red circle beside Play, or ⌘R) and play the mix: a lane knob you turn - with the mouse or a MIDI controller - writes its movement into the clip under the playhead on its lane, as LPF, HPF, Pan or Volume points over the lane's whole range (the one-knob Filter writes the low-pass while it is below its middle and the high-pass above it). It writes while you turn it, and half a second after you stop it lets go and the curve returns to what was drawn there before (Touch). Only inside a clip; a locked clip is not written. While Rec is on you hear the knobs through the automation they write, and when the mix stops the knobs you turned go back to neutral, so nothing counts twice. One run from Play to Stop is one Undo.")
             HelpHeading("Nodes")
             HelpKeys([
                 ("Click on a clip", "Place a point, on sixteenth notes. Hold ⌘ to place it freely. A click beside a clip places nothing."),
@@ -363,12 +364,12 @@ struct HelpView: View {
             ])
             HelpText("On the same output nothing changes: an audition pauses the mix, and none plays over a running live set. On different outputs you audition in the headphones while the mix or the live set plays on; playing the mix no longer stops an audition. The mix and the live set still never play at once - both are on the main output. An interface that is unplugged falls back to the system output on 1–2 and is used again when it is back.")
             HelpHeading("MIDI Controller")
-            HelpText("Every lane header has two knobs; Settings lists them for all six lanes a mix can have. Each one is a Low-Pass, High-Pass, Pan or Volume, chosen here or in its right-click menu, and shows the value 0…127 its controller sends. They act while the mix or the live set plays, on top of the clip automation - except while Rec is on, when they write it instead (see Automation); a bounce never hears them and a mix never stores them, and they start where they do nothing at every launch: Low-Pass and Volume at 127, High-Pass at 0, Pan at 64.")
+            HelpText("Every lane header has three knobs; Settings lists them for all six lanes a mix can have. A lane starts with a **Filter**, a **Volume** and a **Pan**; a lane too low for the row of three shows the first two beside its name. The Filter is one knob for both filters, as on a DJ mixer: out in the middle (it reads 0), a low-pass as you turn it down, a high-pass as you turn it up. Each knob can instead be a Low-Pass, High-Pass or Pan on its own, chosen here or in its right-click menu, and shows the value 0…127 its controller sends (the Filter, how far it is from its middle). They act while the mix or the live set plays, on top of the clip automation - except while Rec is on, when they write it instead (see Automation); a bounce never hears them and a mix never stores them, and they start where they do nothing at every launch: Low-Pass and Volume at 127, High-Pass at 0, Pan at 64.")
             HelpKeys([
                 ("Controller", "Tick the MIDI inputs to listen to. A ticked controller that is unplugged is picked up again when it is back. Rescan looks again."),
                 ("Learn", "Click Learn beside a knob, then move a control on the controller: its CC number and channel are the knob's from now on. A CC learned for one knob is taken from any other. The × forgets it."),
                 ("Function", "A knob that gets a new function starts where that function does nothing. The controller's own knob then jumps the first time it is moved."),
-                ("In the lane header", "Drag a knob up or down to turn it; double-click puts it back where it does nothing."),
+                ("In the lane header", "Drag a knob up or down to turn it; double-click puts it back where it does nothing. A click shows the knob's curves on the tracks, a second click puts them away."),
             ])
         }
     }
@@ -444,25 +445,29 @@ struct HelpView: View {
                 ("⌘R", "Rec on / off: record the lane knobs (Mix tab)"),
                 ("Home", "Go to start"),
                 ("⌘1  /  ⌘2", "Mix tab / Live tab"),
-                ("Tab  /  ⇧Tab", "Next / previous tool: Clips, Volume, Pan, LPF, HPF"),
+                ("Tab  /  ⇧Tab", "Show the next / previous curves: none, Volume, Pan, LPF, HPF"),
+                ("1 … 5  /  A", "Show none, Volume, Pan, LPF or HPF outright / flip between the tracks and the curves shown last"),
                 ("+  /  −", "Zoom in / out (numeric keypad or main keys); hold to repeat"),
                 ("E  /  ⌘E", "Edit the beatgrid of the selected clip or library track; again folds the drawer"),
             ])
-            HelpHeading("Clips tool")
+            HelpHeading("Tracks (no curves showing)")
             HelpKeys([
                 ("⌫  or  ⌘⌫", "Delete selected clips and their automation, trimmed part included"),
                 ("⌥⌫", "Delete only the selected clips' automation, trimmed part included"),
                 ("← →", "Scroll"),
                 ("⇧← ⇧→", "Scroll a whole screen"),
-                ("⌥← ⌥→", "Move selected clips a beat"),
+                ("⌥← ⌥→", "Move selected clips a beat (or a step of 1/8 or 1/16)"),
+                ("⌘ while dragging a clip", "Move it freely, on no grid"),
+                ("G  /  ⌘4", "Free move on / back to the grid"),
                 ("B  or  ⌘T", "Split at playhead"),
                 ("⌘D", "Duplicate"),
                 ("L  or  ⌘L", "Loop"),
                 ("M  or  ⌃⌘M", "Mute clip"),
                 ("⇧⌘X", "Apply the current transition"),
                 ("⇧-click", "Add to the selection"),
+                ("⌥-drag up / down on a track", "Its level, a whole dB at a time - every selected track's, with several selected. The waveform grows and shrinks with it. ⌥-double-click: back to 0 dB"),
             ])
-            HelpHeading("Automation tools")
+            HelpHeading("Curves showing (Volume, Pan, LPF, HPF)")
             HelpKeys([
                 ("⌫", "Delete selected points and movements"),
                 ("⌥-click", "Delete one point or movement"),

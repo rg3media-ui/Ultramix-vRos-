@@ -2,8 +2,8 @@
 //  LaneKnobValues.swift
 //  Ultramix
 //
-//  The lane knobs where the audio thread can read them: all twelve in two
-//  atomic words (LaneKnobMath.pack), a lane's pair always in the same one,
+//  The lane knobs where the audio thread can read them: all eighteen in three
+//  atomic words (LaneKnobMath.pack), a lane's three always in the same one,
 //  written by the main actor and read once per block.
 //
 //  One shared instance, handed to the playback engines' renderers only: a
@@ -18,21 +18,25 @@ nonisolated final class LaneKnobValues: Sendable {
     static let shared = LaneKnobValues()
 
     private let low: Atomic<UInt64>
+    private let mid: Atomic<UInt64>
     private let high: Atomic<UInt64>
 
     init(_ knobs: [KnobState] = KnobSetup.standard.slots.map { KnobState(function: $0.function, value: $0.function.neutral) }) {
         let words = LaneKnobMath.pack(knobs)
         low = Atomic(words.low)
+        mid = Atomic(words.mid)
         high = Atomic(words.high)
     }
 
     func store(_ knobs: [KnobState]) {
         let words = LaneKnobMath.pack(knobs)
         low.store(words.low, ordering: .relaxed)
+        mid.store(words.mid, ordering: .relaxed)
         high.store(words.high, ordering: .relaxed)
     }
 
     func load() -> KnobWords {
-        KnobWords(low: low.load(ordering: .relaxed), high: high.load(ordering: .relaxed))
+        KnobWords(low: low.load(ordering: .relaxed), mid: mid.load(ordering: .relaxed),
+                  high: high.load(ordering: .relaxed))
     }
 }

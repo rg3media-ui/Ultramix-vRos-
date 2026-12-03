@@ -2,7 +2,7 @@
 //  LaneKnobController.swift
 //  Ultramix
 //
-//  The six lane knobs on the main actor: values, functions, CC assignments and
+//  The lane knobs on the main actor: values, functions, CC assignments and
 //  Learn. Written through to LaneKnobValues for the audio thread.
 //
 //  One for the app rather than one per session - the mix and the live set are
@@ -17,7 +17,7 @@ import Observation
 final class LaneKnobController {
     static let shared = LaneKnobController()
 
-    /// 0…127 per knob, lane by lane: 1·1, 1·2, 2·1, 2·2 … 6·2.
+    /// 0…127 per knob, lane by lane: 1·1, 1·2, 1·3, 2·1 … 6·3.
     private(set) var values: [Int]
     private(set) var setup: KnobSetup
     /// The knob waiting for Learn's next Control Change, if any.

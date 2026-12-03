@@ -192,7 +192,7 @@ nonisolated extension MixDocument {
     mutating func apply(_ moves: TransitionMoves, clip id: UUID, from start: Double, to end: Double,
                                 incoming: Bool) {
         guard let i = editable(id) else { return }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (localStart, localEnd) = (start - anchor, end - anchor)
         // The clip's level when fully in: what it was drawn at on the far
         // side of the fade - unless that was silence, in which case the

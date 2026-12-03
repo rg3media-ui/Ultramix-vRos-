@@ -33,7 +33,7 @@ nonisolated extension MixDocument {
     func mark(over transition: Transition) -> (mark: TransitionMark, start: Double, end: Double)? {
         for id in [transition.incoming, transition.outgoing] {
             guard let i = index(of: id) else { continue }
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             if let mark = clips[i].automation.transitions.first(where: {
                 anchor + $0.end > transition.start + 1e-6 && anchor + $0.start < transition.end - 1e-6
             }) {
@@ -52,10 +52,10 @@ nonisolated extension MixDocument {
         guard let bar = before.mark(over: old) else { return nil }
         for id in [old.outgoing, old.incoming] {
             guard let was = before.index(of: id), let now = editable(id) else { continue }
-            let shift = Double(clips[now].anchorBeat - before.clips[was].anchorBeat)
+            let shift = clips[now].origin - before.clips[was].origin
             let (start, end) = (bar.start + shift, bar.end + shift)
             clearAutomation(clip: id, from: start, to: end)
-            let anchor = Double(clips[now].anchorBeat)
+            let anchor = clips[now].origin
             if let stems = bar.mark.style, stems.usesStems {
                 clearStemMoves(stems, clip: id, from: start, to: end)
             }
@@ -122,7 +122,7 @@ nonisolated extension MixDocument {
         }
         // Shortened: the incoming record waits, silent, until it begins.
         if start > overlap.start + 1e-6, let i = editable(overlap.incoming) {
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             let margin = Self.crossfadeGuard + 1e-9
             let (low, high) = (overlap.start - anchor - margin, start - anchor - 1e-9)
             // Where its own curve has it as the transition begins. A
@@ -416,7 +416,7 @@ nonisolated extension MixDocument {
         guard !next.clip.locked else { throw EditError("The next track is locked.") }
         // How far its left edge stands from its anchor: behind it for an
         // intro before bar one, ahead of it for a trimmed head.
-        let offset = next.shape.start - Double(next.clip.anchorBeat)
+        let offset = next.shape.start - next.clip.origin
         let bar = Double(Clip.beatsPerBar)
         let anchor = Int(((offset <= 0 ? beat : beat - offset) / bar).rounded() * bar)
         let delta = anchor - next.clip.anchorBeat

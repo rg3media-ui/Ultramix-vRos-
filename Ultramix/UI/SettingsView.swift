@@ -285,7 +285,7 @@ struct SettingsView: View {
                 ForEach(0..<LaneKnobMath.slotCount, id: \.self) { slot in
                     KnobSettingsRow(slot: slot)
                 }
-                Text("Two knobs per lane, heard while playing, never bounced.")
+                Text("Three knobs per lane - a filter, a volume and a pan to begin with - heard while playing, never bounced.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -90,7 +90,7 @@ nonisolated struct LanePlan: Sendable {
             let drawn = part.map { parts[$0].automation } ?? automation(clip)
             for kind in AutomationKind.allCases {
                 regions[kind, default: []].append(LaneCurve.Region(
-                    start: shape.start, end: shape.end, anchor: Double(clip.anchorBeat),
+                    start: shape.start, end: shape.end, anchor: clip.origin,
                     curve: AutomationCurve(kind: kind, automation: drawn)))
             }
         }

@@ -5,7 +5,9 @@
 //  What the Rec button writes: the lane knobs' movements as ordinary clip
 //  automation. Each knob function writes the automation kind of the same name
 //  over that kind's whole range, so a recorded curve and a drawn one mean the
-//  same thing.
+//  same thing. The one-knob filter writes both filters: the low-pass while it
+//  is left of the middle, the high-pass right of it, and each at rest
+//  otherwise.
 //
 //  Touch: a knob writes while its Control Changes arrive and lets go a moment
 //  after the last, the curve returning to what was drawn before. A pass
@@ -19,14 +21,29 @@
 import Foundation
 
 nonisolated extension KnobFunction {
-    /// The automation kind a knob of this function records into.
-    var automationKind: AutomationKind {
+    /// The automation kinds a knob of this function records into: its own,
+    /// and for the one-knob filter both filters.
+    var automationKinds: [AutomationKind] {
         switch self {
-        case .lowPass: .lowPass
-        case .highPass: .highPass
-        case .pan: .pan
-        case .volume: .volume
+        case .lowPass: [.lowPass]
+        case .highPass: [.highPass]
+        case .pan: [.pan]
+        case .volume: [.volume]
+        case .filter: [.lowPass, .highPass]
         }
+    }
+
+    /// The first of `automationKinds` - the only one, but for the filter.
+    var automationKind: AutomationKind { automationKinds[0] }
+
+    /// A knob value as a value of `kind`, one of `automationKinds`. The
+    /// one-knob filter is at the same place as the knob is heard
+    /// (LaneKnobMath.filterPosition): left of the middle the low-pass
+    /// closes and the high-pass rests, right of it the other way round.
+    func automationValue(_ knob: Int, for kind: AutomationKind) -> Double {
+        guard self == .filter else { return automationValue(knob) }
+        let position = LaneKnobMath.filterPosition(KnobState(function: .filter, value: knob))
+        return kind == .highPass ? max(position, 0) : 1 + min(position, 0)
     }
 
     /// A knob value, 0…127, as a value of `automationKind`, over the kind's
@@ -36,6 +53,8 @@ nonisolated extension KnobFunction {
     func automationValue(_ knob: Int) -> Double {
         let v = min(max(knob, 0), 127)
         switch self {
+        case .filter:
+            return automationValue(knob, for: .lowPass)
         case .lowPass, .highPass:
             return Double(v) / 127
         case .pan:
@@ -76,7 +95,7 @@ nonisolated extension MixDocument {
     mutating func writeTouch(clip id: UUID, kind: AutomationKind, samples: [AutomationNode],
                              returnTo: Double?, grids: GridLookup) -> Bool {
         guard let i = editable(id), let shape = geometry(clips[i], grids) else { return false }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let range = kind.range
         let inside = samples.filter { $0.beat >= shape.start - 1e-9 && $0.beat <= shape.end + 1e-9 }
             .map { AutomationNode(beat: $0.beat - anchor, value: min(max($0.value, range.lowerBound), range.upperBound)) }

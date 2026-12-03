@@ -32,8 +32,10 @@ unless you ask it to.
   transition) or a transition bar - and the timeline beside it; View ›
   Inspector on the Left off moves the inspector to the right edge.
   The toolbar's middle holds the transport, one readout of bar, time and
-  BPM, and the output level in dBFS and LUFS-S. The tool, the Move mode,
-  Follow Playhead and zoom sit in a bar right above the ruler; a status line
+  BPM, and the output level in dBFS and LUFS-S. The Move mode, Follow
+  Playhead and zoom sit in a bar right above the ruler, and the switches
+  that show the volume, pan and filter curves beside it, over the lane
+  headers; a status line
   runs along the bottom. Library and inspector can each be put away, and
   Settings › Appearance can draw the window without transparency. A
   double-click on the title bar fills the screen between menu bar and Dock,

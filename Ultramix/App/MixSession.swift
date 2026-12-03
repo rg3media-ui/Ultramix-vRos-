@@ -1195,11 +1195,21 @@ final class MixSession {
 
     /// How many beats the grid a stretch and a paste snap to is: the Move
     /// mode's step, a bar while that is off.
-    var snapStep: Int { moveMode.step ?? Clip.beatsPerBar }
+    /// A stretch is held to whole beats, so a grid finer than a beat - or
+    /// none - is a beat here.
+    var snapStep: Int { max(1, Int(moveMode.step ?? Double(Clip.beatsPerBar))) }
 
-    /// G, and the Snap button: between snapping to bars (or half bars,
-    /// whichever was set) and to single beats - the finest a clip can stand
-    /// on, since its bar one is always on a beat of the mix.
+    /// How far ⌥← and ⌥→ move the selected clips: a beat, or the Move grid
+    /// where that is finer - an eighth, a sixteenth. With no grid, a
+    /// sixteenth: a step has to be some size.
+    var nudgeStep: Double {
+        guard let step = moveMode.step else { return 1 }
+        return step == 0 ? 0.25 : min(step, 1)
+    }
+
+    /// G, and the Snap button: between the grid that was set - bars, half
+    /// bars, beats, eighths, sixteenths - and none at all, where a dragged
+    /// clip goes exactly where it is let go.
     func toggleSnap() {
         if moveMode == .free {
             moveMode = snapBeforeFree
@@ -1605,12 +1615,12 @@ final class MixSession {
     /// Moves the selected clips by whole beats; one undo step per call. A
     /// nudge that cannot happen does nothing - no alert, and no alert sound
     /// either (see SilentResponder).
-    func nudgeSelection(byBeats beats: Int) {
+    func nudgeSelection(byBeats beats: Double) {
         let ids = selection
         guard !ids.isEmpty else { return }
         let grids = grids
         let before = document
-        perform(quiet: true) { try $0.nudgeClips(ids, byBeats: beats, grids: grids) }
+        perform(quiet: true) { try $0.nudgeClips(ids, by: beats, grids: grids) }
         if document != before { remix(ids, from: before) }
     }
 
@@ -1715,18 +1725,39 @@ final class MixSession {
     /// The knob picked in the lane headers, lit there. View state.
     var selectedKnob: KnobPick?
 
-    /// Picks one of a lane's two knobs, and shows the lane of curves it
+    /// Picks one of a lane's knobs, and shows the lane of curves it
     /// turns: the timeline goes to the knob's own tool - LPF, HPF, Pan or
-    /// Volume - where that curve is drawn on every clip.
-    func pickKnob(slot: Int, function: KnobFunction) {
-        selectedKnob = .lane(slot: slot)
-        let wanted: TimelineTool = switch function {
+    /// Volume - where that curve is drawn on every clip. The one-knob
+    /// filter shows the filter it is turned to, or the one already showing.
+    ///
+    /// `clicked`: a click rather than a turn. A click on the knob whose
+    /// curves are showing puts them away again, as a second click on a
+    /// stem's button does its row. A turn leaves the timeline as it is -
+    /// the knob is heard, and the tracks go on being moved and cut -
+    /// except while Rec is on, when the turn is being written into those
+    /// curves and they come up to show it.
+    func pickKnob(slot: Int, state: KnobState, clicked: Bool) {
+        guard clicked || isRecording else { return }
+        let wanted: TimelineTool = switch state.function {
         case .lowPass: .lowPass
         case .highPass: .highPass
         case .pan: .pan
         case .volume: .volume
+        case .filter: tool == .lowPass || tool == .highPass ? tool : (state.value > 64 ? .highPass : .lowPass)
         }
+        if clicked, selectedKnob == .lane(slot: slot), tool == wanted {
+            tool = .clips
+            return
+        }
+        selectedKnob = .lane(slot: slot)
         if tool != wanted { tool = wanted }
+    }
+
+    /// The side pane's Show switches: brings a lane of curves - volume,
+    /// pan, a filter - up on every clip, or puts it away again when it is
+    /// the one showing, which leaves the clips as they are moved and cut.
+    func toggleShownCurves(_ wanted: TimelineTool) {
+        tool = tool == wanted ? .clips : wanted
     }
 
     /// Picks a lane's stem knob, and shows that stem's row under the lane's

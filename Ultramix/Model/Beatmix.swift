@@ -318,7 +318,7 @@ nonisolated extension MixDocument {
 
         let phrase = Self.insertPhraseBeats
         let earliest = playhead + Double(Clip.beatsPerBar)
-        let phrases = Int(((earliest - Double(outgoing.anchorBeat) - 1e-9) / Double(phrase)).rounded(.up))
+        let phrases = Int(((earliest - outgoing.origin - 1e-9) / Double(phrase)).rounded(.up))
         let start = outgoing.anchorBeat + phrases * phrase
         return try insert(trackID: trackID, grid: grid, beatmix: beatmix, startingAt: start,
                           outgoing: out, draft: draft, lookup: lookup)

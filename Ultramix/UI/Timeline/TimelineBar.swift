@@ -2,10 +2,12 @@
 //  TimelineBar.swift
 //  Ultramix
 //
-//  The strip right above the ruler: what a drag on the timeline edits, how a
-//  dragged clip moves, whether the view follows the playhead, and zoom. All of
-//  it is about the timeline below, so it sits there and not in the window's
-//  toolbar, where it read like a switch for the whole window.
+//  The strip right above the ruler: how the curves showing are drawn, which
+//  stems have a row, how a dragged clip moves, whether the view follows the
+//  playhead, and zoom. All of it is about the timeline below, so it sits there
+//  and not in the window's toolbar, where it read like a switch for the whole
+//  window. Which curves show - volume, pan, a filter - is picked in the side
+//  pane beside the lanes (LaneHeaders), not here.
 //
 
 import SwiftUI
@@ -37,15 +39,13 @@ struct TimelineBar: View {
 
     private func row(compact: Bool) -> some View {
         HStack(spacing: compact ? 8 : 12) {
-            Picker("Edit", selection: $tool) {
-                ForEach(TimelineTool.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .tip("Clips: move tracks by their title strip, select parts by dragging in their body. Volume, Pan, LPF, HPF: draw that kind of automation - click to add a dot, drag dots up and down. Keys 1-5 pick one, A flips back and forth.", session)
-
+            // Only while a lane of curves is up (the side pane's Show
+            // switches): what it is, how a drag draws on it, and the way
+            // back to the clips.
             if tool != .clips {
+                Text(compact ? tool.title : "Drawing \(tool.title)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
                 Picker("Draw", selection: $drawStyle) {
                     ForEach(DrawStyle.allCases) { Text($0.title).tag($0) }
                 }
@@ -62,9 +62,11 @@ struct TimelineBar: View {
                     .fixedSize()
                     .help("Length of one cycle of the movement")
                 }
-            }
+                Button("Done") { tool = .clips }
+                    .tip("Put the \(tool.title) curves away and go back to moving and cutting tracks (A).", session)
 
-            Divider().frame(height: 16)
+                Divider().frame(height: 16)
+            }
 
             // Which stems have a row under the clips. Beside the tools on
             // purpose: the tool says what is drawn - volume, a filter - and
@@ -80,7 +82,7 @@ struct TimelineBar: View {
                         Text(compact ? String(stem.name.prefix(1)).uppercased() : stem.name.capitalized).fixedSize()
                     }
                     .toggleStyle(.button)
-                    .tip("Show or hide the \(stem.name) row under every track. In it, click to add a dot on the \(stem.name) level and drag it up or down. With LPF, HPF or Pan picked on the left, you draw that on the \(stem.name) alone.", session)
+                    .tip("Show or hide the \(stem.name) row under every track. In it, click to add a dot on the \(stem.name) level and drag it up or down. With LPF, HPF or Pan showing (the Show switches beside the lanes), you draw that on the \(stem.name) alone.", session)
                     .accessibilityLabel("\(stem.name.capitalized) rows")
                 }
                 Toggle(isOn: Binding(get: { session.stemFocus }, set: { session.stemFocus = $0 })) {
@@ -101,19 +103,21 @@ struct TimelineBar: View {
 
             Divider().frame(height: 16)
 
-            // For every clip, so it shows whatever is selected. "Move" and
-            // not "Snap": Off does not let a clip be dragged at all.
+            // For every clip, so it shows whatever is selected: the grid a
+            // dragged clip lands on. Off does not let a clip be dragged.
             HStack(spacing: 6) {
                 if !compact {
-                    Text("Move").foregroundStyle(.secondary).fixedSize()
+                    Text("Grid").foregroundStyle(.secondary).fixedSize()
                 }
-                Picker("Move", selection: Binding(get: { session.moveMode }, set: { session.moveMode = $0 })) {
-                    ForEach(MoveMode.allCases) { Text($0.title).tag($0) }
+                Picker("Grid", selection: Binding(get: { session.moveMode }, set: { session.moveMode = $0 })) {
+                    ForEach(MoveMode.allCases.filter { $0 != .off }) { Text($0.title).tag($0) }
+                    Divider()
+                    Text("Off - Tracks Stay Put").tag(MoveMode.off)
                 }
                 .labelsHidden()
                 .fixedSize()
             }
-            .tip("What a dragged track and a selection snap to: Full bar lines, Half every half bar, Free any beat, Off does not move tracks. G or hold ⌘ while dragging to snap to single beats.", session)
+            .tip("What a dragged track lands on: Bar, Half Bar, Beat, 1/8 (half a beat), 1/16 (a quarter beat), or Free - exactly where you let go. Hold ⌘ while dragging to move freely for that one drag; G switches between Free and the grid you had. ⌥← ⌥→ move the selected tracks a beat, or a step of 1/8 or 1/16.", session)
 
             Toggle(isOn: Binding(get: { session.autoMix }, set: { session.autoMix = $0 })) {
                 Text(compact ? "Auto" : "Auto Mix").fixedSize()

@@ -64,7 +64,7 @@ nonisolated extension MixDocument {
     /// that stretch. A locked clip keeps them.
     mutating func clearStemMoves(_ style: TransitionStyle, clip id: UUID, from start: Double, to end: Double) {
         guard let i = editable(id) else { return }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let margin = Self.crossfadeGuard + 1e-9
         let (low, high) = (start - anchor - margin, end - anchor + margin)
         for stem in style.movedStems {
@@ -86,7 +86,7 @@ nonisolated extension MixDocument {
         if style.swapsBass {
             let swap = Self.bassSwapBeat(from: start, to: end)
             if let i = editable(incoming) {
-                let anchor = Double(clips[i].anchorBeat)
+                let anchor = clips[i].origin
                 let nodes = clips[i].parts[.bass].automation.volume + [
                     AutomationNode(beat: start - anchor, value: silent),
                     AutomationNode(beat: swap - anchor, value: silent),
@@ -95,7 +95,7 @@ nonisolated extension MixDocument {
                 clips[i].parts[.bass].automation.setNodes(.volume, nodes)
             }
             if let i = editable(outgoing) {
-                let anchor = Double(clips[i].anchorBeat)
+                let anchor = clips[i].origin
                 let existing = clips[i].parts[.bass].automation.volume
                 // From wherever the stem's own curve has it before the
                 // overlap, unless that is silence already.
@@ -109,7 +109,7 @@ nonisolated extension MixDocument {
         if let keeps = style.outgoingKeeps, let i = editable(outgoing) {
             // The outgoing song thinned to what it keeps from the start of
             // the transition; its end is the hard cut.
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             for stem in Stem.allCases where !keeps.contains(stem) {
                 let existing = clips[i].parts[stem].automation.volume
                 let before = existing.last { $0.beat < start - anchor - margin }?.value ?? rest
@@ -122,7 +122,7 @@ nonisolated extension MixDocument {
         }
         if style.holdsVocals, let i = editable(incoming) {
             // Silent across the whole overlap, in at full where it ends.
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             let nodes = clips[i].parts[.vocals].automation.volume + [
                 AutomationNode(beat: start - anchor, value: silent),
                 AutomationNode(beat: end - anchor, value: silent),
@@ -143,7 +143,7 @@ nonisolated extension MixDocument {
     func stemStyle(over transition: Transition) -> TransitionStyle? {
         for id in [transition.outgoing, transition.incoming] {
             guard let i = index(of: id) else { continue }
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             if let style = clips[i].automation.transitions.first(where: {
                 ($0.style?.usesStems ?? false) && anchor + $0.end > transition.start + 1e-6
                     && anchor + $0.start < transition.end - 1e-6

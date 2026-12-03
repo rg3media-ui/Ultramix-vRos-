@@ -82,7 +82,7 @@ nonisolated extension MixDocument {
     /// line that sounds to where the clip ends.
     func stemPresetRange(_ clip: Clip, side: ClipSide, beats: Int, grid: SourceGrid) throws -> ClosedRange<Double> {
         let shape = ClipGeometry(clip: clip, grid: grid)
-        let anchor = Double(clip.anchorBeat)
+        let anchor = clip.origin
         let bar = Double(Clip.beatsPerBar)
         let start = shape.start - anchor
         let end = shape.end - anchor

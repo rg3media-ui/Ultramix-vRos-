@@ -231,8 +231,8 @@ nonisolated private struct LaneState {
     /// between grid points exactly like the automation's. Everything starts
     /// neutral, so after a seek a turned knob glides in over a few ms
     /// instead of clicking.
-    var knobFilters = (Biquad(), Biquad())
-    var knobSmoothed = (0.0, 0.0)
+    var knobFilters = (Biquad(), Biquad(), Biquad())
+    var knobSmoothed = (0.0, 0.0, 0.0)
     var knobHere = (left: Float(1), right: Float(1))
     var knobNext = (left: Float(1), right: Float(1))
 
@@ -289,6 +289,7 @@ nonisolated private struct LaneState {
                     filters.1.process(&l, &r)
                     knobFilters.0.process(&l, &r)
                     knobFilters.1.process(&l, &r)
+                    knobFilters.2.process(&l, &r)
                     let kl = knobHere.left + (knobNext.left - knobHere.left) * t
                     let kr = knobHere.right + (knobNext.right - knobHere.right) * t
                     outLeft[j] += l * (here.left + (next.left - here.left) * t) * kl
@@ -317,8 +318,10 @@ nonisolated extension LaneState {
     mutating func stepKnobs(_ knobs: KnobTargets) {
         knobSmoothed.0 += (knobs.filter.0 - knobSmoothed.0) * Self.smoothing
         knobSmoothed.1 += (knobs.filter.1 - knobSmoothed.1) * Self.smoothing
+        knobSmoothed.2 += (knobs.filter.2 - knobSmoothed.2) * Self.smoothing
         knobFilters.0.design(position: knobSmoothed.0)
         knobFilters.1.design(position: knobSmoothed.1)
+        knobFilters.2.design(position: knobSmoothed.2)
         let glide = Float(Self.smoothing)
         knobHere = knobNext
         knobNext.left += (knobs.left - knobNext.left) * glide
@@ -326,19 +329,21 @@ nonisolated extension LaneState {
     }
 }
 
-/// What one lane's two knobs ask for, worked out once per block.
+/// What one lane's three knobs ask for, worked out once per block: a
+/// filter each - any of them may be one - and their gains multiplied.
 nonisolated struct KnobTargets {
-    var filter: (Double, Double)
+    var filter: (Double, Double, Double)
     var left: Float
     var right: Float
 
     init(words: KnobWords, lane: Int) {
         let a = LaneKnobMath.unpack(words, slot: LaneKnobMath.slot(lane: lane, knob: 0))
         let b = LaneKnobMath.unpack(words, slot: LaneKnobMath.slot(lane: lane, knob: 1))
-        filter = (LaneKnobMath.filterPosition(a), LaneKnobMath.filterPosition(b))
-        let ga = LaneKnobMath.gains(a), gb = LaneKnobMath.gains(b)
-        left = Float(ga.left * gb.left)
-        right = Float(ga.right * gb.right)
+        let c = LaneKnobMath.unpack(words, slot: LaneKnobMath.slot(lane: lane, knob: 2))
+        filter = (LaneKnobMath.filterPosition(a), LaneKnobMath.filterPosition(b), LaneKnobMath.filterPosition(c))
+        let ga = LaneKnobMath.gains(a), gb = LaneKnobMath.gains(b), gc = LaneKnobMath.gains(c)
+        left = Float(ga.left * gb.left * gc.left)
+        right = Float(ga.right * gb.right * gc.right)
     }
 }
 

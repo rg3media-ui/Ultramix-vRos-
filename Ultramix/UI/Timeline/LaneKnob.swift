@@ -12,8 +12,9 @@
 //  captions (caption2). The knob is 38 points and the disc inside the arc 26,
 //  so "127" - 22.7 points in that font - has room either side.
 //
-//  Drag up or down to turn it, double-click for neutral; the right-click menu
-//  has the function and Learn, as Settings › MIDI Controller does.
+//  Drag up or down to turn it, double-click for neutral; a click shows its
+//  curves on the timeline and a second click puts them away. The right-click
+//  menu has the function and Learn, as Settings › MIDI Controller does.
 //
 
 import SwiftUI
@@ -23,11 +24,15 @@ struct LaneKnob: View {
     /// Picked in the lane headers: lit, and its lane of curves is the one
     /// the timeline shows.
     var selected = false
-    /// A click on the knob, or the start of a turn: told its function.
-    var onPick: (KnobFunction) -> Void = { _ in }
+    /// A click on the knob (true), or the start of a turn (false): told
+    /// what the knob is and where it stands.
+    var onPick: (KnobState, Bool) -> Void = { _, _ in }
     var knobs = LaneKnobController.shared
     @Environment(\.accent) private var accent
     @State private var dragStart: Int?
+    /// When the knob was last turned: the click that a short turn also
+    /// counts as is not a second decision about its curves.
+    @State private var lastTurn = Date.distantPast
 
     static let size: CGFloat = 38
     /// The lane name's size without its weight, the same for every value:
@@ -52,23 +57,32 @@ struct LaneKnob: View {
             Text(current.function.short)
                 .font(.caption2.weight(selected ? .semibold : .regular))
                 .foregroundStyle(learning || selected ? accent : .secondary)
+                .lineLimit(1)
+                .fixedSize()
         }
         .frame(width: Self.size + 2)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { drag in
-                    if dragStart == nil { onPick(state.function) }
+                    if dragStart == nil { onPick(state, false) }
                     let start = dragStart ?? state.value
                     dragStart = start
+                    lastTurn = Date()
                     // Two points a step: the full travel is a comfortable
                     // 254-point drag, and one step is still reachable.
                     knobs.set(slot, to: start - Int((drag.translation.height / 2).rounded()))
                 }
-                .onEnded { _ in dragStart = nil }
+                .onEnded { _ in
+                    dragStart = nil
+                    lastTurn = Date()
+                }
         )
         .onTapGesture(count: 2) { knobs.reset(slot) }
-        .simultaneousGesture(TapGesture().onEnded { onPick(state.function) })
+        .simultaneousGesture(TapGesture().onEnded {
+            guard Date().timeIntervalSince(lastTurn) > 0.3 else { return }
+            onPick(state, true)
+        })
         .contextMenu {
             Picker("Function", selection: Binding(get: { state.function },
                                                   set: { knobs.setFunction(slot, $0) })) {
@@ -94,7 +108,21 @@ struct LaneKnob: View {
     private var help: String {
         let assignment = knobs.setup.slots[slot]
         let source = learning ? "Learn: move a control on the MIDI controller" : assignment.label
-        return "Lane \(LaneStyle.number(lane)) · Knob \(number) · \(state.function.title) · \(source). Click it to show the \(state.function.title) curves on the timeline."
+        let what = switch state.function {
+        case .filter: "One filter knob: out in the middle, turn it down for a low-pass, up for a high-pass."
+        case .volume: "The lane's level while you listen, on top of the volume line drawn on its tracks."
+        default: state.function.title + "."
+        }
+        return "Lane \(LaneStyle.number(lane)) · \(what) Drag up or down to turn it, double-click to put it back. Click to show its curves on the tracks, click again to put them away. Right-click to change what it does. MIDI: \(source)."
+    }
+
+    /// What the knob reads. The one-knob filter counts from its middle -
+    /// 0 is out, below it the low-pass, above it the high-pass - so its
+    /// rest is not a bare 64; every other knob shows its value as it is.
+    static func reading(_ state: KnobState) -> String {
+        guard state.function == .filter else { return "\(state.value)" }
+        let offset = state.value - 64
+        return offset > 0 ? "+\(offset)" : "\(offset)"
     }
 
     private func draw(_ state: KnobState, learning: Bool, selected: Bool, in context: inout GraphicsContext, size: CGSize) {
@@ -137,7 +165,7 @@ struct LaneKnob: View {
 
         // Always the same size - the knob is big enough for "127" - so the
         // number does not jump when it goes from two digits to three.
-        context.draw(context.resolve(Text("\(state.value)")
+        context.draw(context.resolve(Text(Self.reading(state))
                         .font(Self.valueFont)), at: center)
     }
 

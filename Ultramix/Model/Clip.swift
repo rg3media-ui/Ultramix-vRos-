@@ -47,8 +47,14 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
     let id: UUID
     var trackID: UUID
     var lane: Int
-    /// Timeline beat of the track's first downbeat.
+    /// Timeline beat of the track's first downbeat - the whole beats of it.
     var anchorBeat: Int
+    /// How far past `anchorBeat` the first downbeat really is, in beats,
+    /// 0 <= offset < 1: a clip moved on a grid finer than a beat, or on none
+    /// (MoveMode). 0 for every clip on a beat, which is nearly all of them -
+    /// and every clip saved before there was such a thing. Where the clip is,
+    /// and what its automation's clip-local beats count from, is `origin`.
+    var offset: Double = 0
     /// Timeline beat of this clip's tempo target. Independent of the anchor,
     /// so the ramp into a clip can finish anywhere inside it.
     var tempoAnchorBeat: Int
@@ -101,6 +107,31 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
     /// extended again. See Automation.swift.
     var automation: ClipAutomation
 
+    /// Where the clip's bar one is on the timeline, exactly: `anchorBeat`
+    /// and `offset` together. Everything that turns the clip's own beats -
+    /// its automation, its file - into timeline beats goes from here.
+    var origin: Double { Double(anchorBeat) + offset }
+
+    /// Puts bar one at `position`: the whole beats in `anchorBeat`, the rest
+    /// in `offset`. A hair either side of a beat is that beat, so a clip
+    /// dragged back onto the grid is on it exactly.
+    mutating func setOrigin(_ position: Double) {
+        let near = position.rounded()
+        if abs(position - near) < Self.offsetResolution / 2 {
+            anchorBeat = Int(near)
+            offset = 0
+            return
+        }
+        let whole = position.rounded(.down)
+        anchorBeat = Int(whole)
+        offset = ((position - whole) / Self.offsetResolution).rounded() * Self.offsetResolution
+    }
+
+    /// The finest a clip is placed: a thousandth of a beat - well under a
+    /// millisecond at any mixing tempo - so a free move saves as a short
+    /// number and comes back exactly.
+    static let offsetResolution = 0.001
+
     init(id: UUID = UUID(), trackID: UUID, lane: Int, anchorBeat: Int, tempoAnchorBeat: Int? = nil,
          targetBPM: Double? = nil, rampStartBeat: Int? = nil, trimStart: Double = 0, trimEnd: Double = 0,
          looping: Bool = false, loopLead: Double = 0, loopTail: Double = 0, muted: Bool = false,
@@ -128,7 +159,7 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, trackID, lane, anchorBeat, tempoAnchorBeat, targetBPM, rampStartBeat
+        case id, trackID, lane, anchorBeat, offset, tempoAnchorBeat, targetBPM, rampStartBeat
         case trimStart, trimEnd, looping, loopLead, loopTail, muted, locked, gainDB, keyShift, fineTune, parts
         /// Read only: the stem levels before stems had automation.
         case stems
@@ -144,6 +175,7 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
         try c.encode(trackID, forKey: .trackID)
         try c.encode(lane, forKey: .lane)
         try c.encode(anchorBeat, forKey: .anchorBeat)
+        if offset != 0 { try c.encode(offset, forKey: .offset) }
         try c.encode(tempoAnchorBeat, forKey: .tempoAnchorBeat)
         try c.encodeIfPresent(targetBPM, forKey: .targetBPM)
         try c.encodeIfPresent(rampStartBeat, forKey: .rampStartBeat)
@@ -167,6 +199,7 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
         trackID = try c.decode(UUID.self, forKey: .trackID)
         lane = try c.decodeIfPresent(Int.self, forKey: .lane) ?? 0
         anchorBeat = try c.decodeIfPresent(Int.self, forKey: .anchorBeat) ?? 0
+        let storedOffset = try c.decodeIfPresent(Double.self, forKey: .offset) ?? 0
         tempoAnchorBeat = try c.decodeIfPresent(Int.self, forKey: .tempoAnchorBeat) ?? anchorBeat
         targetBPM = try c.decodeIfPresent(Double.self, forKey: .targetBPM)
         rampStartBeat = try c.decodeIfPresent(Int.self, forKey: .rampStartBeat)
@@ -188,6 +221,9 @@ nonisolated struct Clip: Identifiable, Codable, Sendable, Equatable {
         parts = (try? c.decodeIfPresent(ClipParts.self, forKey: .parts))
             ?? (try? c.decodeIfPresent(ClipParts.self, forKey: .stems)) ?? ClipParts()
         automation = try c.decodeIfPresent(ClipAutomation.self, forKey: .automation) ?? ClipAutomation()
+        // Held to under a beat: a larger one would be another beat, written
+        // by something that is not this app.
+        if storedOffset.isFinite, storedOffset > 0, storedOffset < 1 { setOrigin(Double(anchorBeat) + storedOffset) }
     }
 
     /// Cents on the nearest step, within the range.
@@ -215,7 +251,7 @@ nonisolated struct ClipGeometry: Sendable, Equatable {
     var length: Double { end - start }
 
     init(clip: Clip, grid: SourceGrid) {
-        fileStart = Double(clip.anchorBeat) - grid.preRollBeats
+        fileStart = clip.origin - grid.preRollBeats
         // Trims are stored in the track's own beats, so a tempo corrected
         // downwards after trimming - fewer beats in the same file - can leave
         // a trim longer than the whole track. A tempo typed as 40 where the

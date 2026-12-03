@@ -25,6 +25,34 @@ enum TimelineTool: String, CaseIterable, Identifiable {
         }
     }
 
+    /// On the side pane's Show switch.
+    var chip: String {
+        switch self {
+        case .clips: "CLIP"
+        case .volume: "VOL"
+        case .pan: "PAN"
+        case .lowPass: "LPF"
+        case .highPass: "HPF"
+        }
+    }
+
+    /// What the Show switch does, for its tip.
+    var chipHelp: String {
+        let again = " Click again to put it away and go back to moving and cutting tracks."
+        switch self {
+        case .clips:
+            return "Tracks: move them by their title strip, select parts by dragging in their body."
+        case .volume:
+            return "Volume: the volume line and its dots are always on the tracks - drag a dot, or drag the line up or down to pull a new one out. Switch this on for finer work: click anywhere on a track to add a dot, drag across to select several, or draw a repeating shape." + again
+        case .pan:
+            return "Pan: show the left-right line on every track - click on it to add a dot, drag dots up and down." + again
+        case .lowPass:
+            return "Low-pass filter: show its line on every track - at the top it is open, lower down it takes the highs away. Click on the line to add a dot, drag dots up and down." + again
+        case .highPass:
+            return "High-pass filter: show its line on every track - at the bottom it is off, higher up it takes the lows away. Click on the line to add a dot, drag dots up and down." + again
+        }
+    }
+
     var kind: AutomationKind? {
         switch self {
         case .clips: nil

@@ -261,7 +261,7 @@ struct MixCommands: Commands {
             .keyboardShortcut("a")
         }
         CommandMenu("Clip") {
-            Button("Snap to Beats") { session?.toggleSnap() }
+            Button(session?.moveMode == .free ? "Snap to the Grid" : "Move Freely (No Grid)") { session?.toggleSnap() }
                 .keyboardShortcut("4")
                 .disabled(session == nil)
             Button("Crop to Selection") { session?.cropToRange() }

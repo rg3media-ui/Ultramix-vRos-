@@ -155,12 +155,14 @@ nonisolated extension MixDocument {
         let first = min(max(lane ?? source.lane, 0), laneCount - 1)
         let lanes = [first] + (0..<laneCount).filter { $0 != first }
         for candidate in lanes {
-            let copy = Clip(trackID: source.trackID, lane: candidate, anchorBeat: source.anchorBeat + shift,
+            var copy = Clip(trackID: source.trackID, lane: candidate, anchorBeat: source.anchorBeat + shift,
                             tempoAnchorBeat: source.tempoAnchorBeat + shift, targetBPM: source.targetBPM,
                             rampStartBeat: source.rampStartBeat.map { $0 + shift },
                             trimStart: source.trimStart, trimEnd: source.trimEnd, muted: source.muted,
                             gainDB: source.gainDB, keyShift: source.keyShift, fineTune: source.fineTune,
                             parts: source.parts, automation: source.automation)
+            // Off the beat by as much as it was: a paste moves by whole beats.
+            copy.offset = source.offset
             if fits(copy, grids) {
                 clips.append(copy)
                 return copy.id

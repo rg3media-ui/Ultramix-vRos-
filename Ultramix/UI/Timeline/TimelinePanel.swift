@@ -96,8 +96,9 @@ struct TimelinePanel: View {
     private var typing: Bool { NSApp.keyWindow?.firstResponder is NSText }
     @Environment(\.accent) private var accent
 
-    /// Wide enough for the lane's name, M/S and its two knobs side by side -
-    /// under each other they would need twice the lowest lane height.
+    /// Wide enough for the lane's name, M/S and two knobs side by side, which
+    /// is how a low lane is laid out; a lane with the height for it has its
+    /// name on one line and its three knobs in a row under it.
     static let headerWidth: CGFloat = 180
 
     private final class WheelState {
@@ -143,6 +144,15 @@ struct TimelinePanel: View {
         /// playhead there, a drag marks a stretch of the clip from `start`
         /// (RangeEdit.swift).
         case pendingRange(id: UUID, start: Double, adding: Bool)
+        /// Pressed on a clip's volume line with the clips showing: a drag
+        /// up or down pulls a dot out of the line, a drag along the clip
+        /// marks a stretch from `start` as `pendingRange` does, and a
+        /// click is that one's click.
+        case pendingLine(id: UUID, lane: Int, start: Double)
+        /// ⌥-dragging in a clip's body: the level of `ids` - that clip, or
+        /// every selected one - up or down by whole dB from `origin`, what
+        /// each had. `started` once the drag has recorded its undo step.
+        case gain(ids: [UUID], origin: [UUID: Double], startY: CGFloat, started: Bool)
         /// Dragging a lane's lower edge: its height as the drag began.
         case laneEdge(lane: Int, startHeight: CGFloat, startY: CGFloat)
         case range(id: UUID, start: Double, adding: Bool)
@@ -178,8 +188,11 @@ struct TimelinePanel: View {
         /// Dragging a whole bar, held `grab` beats from its start.
         case markMove(ref: MarkRef, grab: Double, length: Double, started: Bool)
         /// Pressed in empty lane with the clip tool: a click seeks there, a
-        /// drag does nothing - no rectangle, no scrolling.
+        /// drag becomes `clipMarquee`.
         case emptyLane
+        /// A rectangle dragged out from empty lane: the clips it touches
+        /// are selected, on top of `base`.
+        case clipMarquee(origin: CGPoint, base: Set<UUID>)
         case nothing
     }
 
@@ -376,7 +389,8 @@ struct TimelinePanel: View {
             case "s": session.cycleMixStyle(press.modifiers.contains(.shift) ? -1 : 1)
             case "p": session.toggleAudition()
             // A, as in a DAW: between the clips and the automation lane
-            // used last. 1 to 5 pick a lane outright, in the bar's order.
+            // used last. 1 to 5 pick a lane outright, in the order of the
+            // side pane's Show switches (1 is the clips alone).
             case "a": session.tool = tool == .clips ? lastAutomationTool : .clips
             case "1", "2", "3", "4", "5":
                 let index = (Int(press.characters) ?? 1) - 1
@@ -583,7 +597,7 @@ struct TimelinePanel: View {
     private func editValue(_ point: NodeReadout, _ layout: TimelineLayout? = nil) {
         guard let layout = layout ?? pointer.layout,
               let clip = session.document.clips.first(where: { $0.id == point.clip }) else { return }
-        let at = CGPoint(x: layout.x(point.node.beat + Double(clip.anchorBeat)),
+        let at = CGPoint(x: layout.x(point.node.beat + clip.origin),
                          y: layout.y(value: point.node.value, kind: point.kind, lane: clip.lane, part: point.part))
         let words = point.kind.readout(point.node.value, onStem: point.part != nil)
         let tag = TimelineDrawing.nodeTag(at: at, textSize: TimelineDrawing.nodeTagTextSize(words), in: layout.size)
@@ -602,13 +616,14 @@ struct TimelinePanel: View {
     }
 
     /// The point near `p`, of the kind the row under it shows - the tool's,
-    /// or a stem row's volume in the clip tool.
+    /// or with the clips showing the volume: a stem row's, and the clip's
+    /// own line, which is on it then too (not in a lane folded to a strip).
     private func pointHit(at p: CGPoint, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) -> NodeReadout? {
         guard let lane = layout.lane(atY: p.y) else { return nil }
         let part = layout.part(atY: p.y, lane: lane)
-        guard let kind = tool.kind ?? (part != nil ? .volume : nil) else { return nil }
+        guard let kind = tool.kind ?? (part != nil || !layout.collapsed.contains(lane) ? .volume : nil) else { return nil }
         for clip in snapshot.clips where clip.lane == lane {
-            let anchor = Double(clip.anchorBeat)
+            let anchor = clip.origin
             if let node = clip.automation(part).nodes(kind).first(where: {
                 $0.beat + anchor >= clip.geometry.start && $0.beat + anchor <= clip.geometry.end
                     && hypot(layout.x($0.beat + anchor) - p.x, layout.y(value: $0.value, kind: kind, lane: lane, part: part) - p.y) < 7
@@ -659,12 +674,13 @@ struct TimelinePanel: View {
         return .handled
     }
 
-    /// ⌥← / ⌥→ move the selected clips a beat, in the clip tool. With
+    /// ⌥← / ⌥→ move the selected clips a beat - or an eighth or a
+    /// sixteenth, with the Move grid that fine - in the clip tool. With
     /// nothing to move they do nothing - not even scroll, so ⌥ always means
     /// an edit.
     private func nudge(_ direction: Int) -> KeyPress.Result {
         if tool == .clips, !session.selection.isEmpty {
-            session.nudgeSelection(byBeats: direction)
+            session.nudgeSelection(byBeats: Double(direction) * session.nudgeStep)
         }
         return .handled
     }
@@ -880,6 +896,40 @@ struct TimelinePanel: View {
         }
         automationSelection = nil
         if let clip = clipHit(at: p, lane: lane, layout, snapshot) {
+            // The clip's volume line is live with the clips showing: a dot
+            // on it is taken hold of as in the Volume lane - ⌥-click
+            // removes it, a double-click puts it back at rest - before the
+            // edge, the title or the body under it can take the press. Not
+            // on one of several selected clips, which move together; not
+            // with ⇧, which adds to the selection.
+            let ownLine = volumeLineLive(clip, lane: lane, layout) && !modifiers.contains(.shift)
+            if ownLine, let hit = volumeNode(at: p, on: clip, lane: lane, layout) {
+                if modifiers.contains(.option) {
+                    session.perform { $0.removeAutomationNode(clip: clip.id, part: nil, kind: .volume, node: hit) }
+                    return .nothing
+                }
+                if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                    session.perform { $0.resetAutomationNode(hit, kind: .volume, clip: clip.id, part: nil) }
+                    return .nothing
+                }
+                if session.selection != [clip.id] { session.selection = [clip.id] }
+                session.selectedPart = nil
+                session.beginGesture()
+                return .node(clip: clip.id, lane: lane, part: nil, kind: .volume, node: hit)
+            }
+            // ⌥ under the title is the track's level (see below): an
+            // ⌥-double-click puts it back to 0 dB - every selected track's,
+            // when this is one of several.
+            let leveled = session.selection.count > 1 && session.selection.contains(clip.id)
+                ? Array(session.selection) : [clip.id]
+            let onLevel = modifiers.contains(.option) && !modifiers.contains(.shift)
+                && !Self.inTitle(p, layout.rect(for: clip.geometry, lane: lane))
+            if onLevel, (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                session.perform { document in
+                    for id in leveled { document.setGain(id, 0) }
+                }
+                return .nothing
+            }
             // A double-click opens the clip's beatgrid before trimming or
             // moving can take the press, so it leaves no undo step.
             // DragGesture has no click count; AppKit's current event does.
@@ -890,7 +940,13 @@ struct TimelinePanel: View {
                 return .nothing
             }
             let rect = layout.rect(for: clip.geometry, lane: lane)
-            let body = !Self.inTitle(p, rect)
+            // One of several selected clips, pressed anywhere on it: the
+            // whole selection is taken hold of. Its body is not "time" then
+            // - with twenty songs selected, a drag on one of them means
+            // "move these", and marking a stretch instead let go of the
+            // other nineteen.
+            let several = session.selection.count > 1 && session.selection.contains(clip.id) && !modifiers.contains(.shift)
+            let body = !Self.inTitle(p, rect) && !several
             if modifiers.contains(.shift) && body {
                 // ⇧ in a body: a stretch on this clip as well as the ones
                 // marked on others - an outro here, an intro there.
@@ -909,21 +965,71 @@ struct TimelinePanel: View {
             // A click on a section's name in the strip under the title marks
             // that section as the stretch - with ⇧, as well as the ones
             // marked on other clips.
-            if Self.inSectionStrip(p, clip, layout) {
+            if !several, Self.inSectionStrip(p, clip, layout) {
                 session.selectSection(of: clip.id, atBeat: beat, adding: modifiers.contains(.shift))
                 return .nothing
+            }
+            // ⌥ held under the title: the track's level. A drag up makes it
+            // louder and down quieter, a whole dB at a time - the gain the
+            // inspector shows, which the waveform grows and shrinks with -
+            // and with several selected, all of them by the same amount.
+            // For matching a loud song and a quiet one without leaving the
+            // timeline, and without a dot on the volume line.
+            if onLevel {
+                var origin: [UUID: Double] = [:]
+                for held in session.document.clips where leveled.contains(held.id) { origin[held.id] = held.gainDB }
+                return .gain(ids: leveled, origin: origin, startY: p.y, started: false)
             }
             // The title strip takes hold of the clip and moves it; the body
             // below it is time, and a drag there marks a stretch - with ⇧,
             // as well as the stretches marked on other clips.
             if body {
+                // On the volume line itself the press may be either: which,
+                // the first few points of the drag say (see `update`).
+                if ownLine, abs(volumeLineY(atBeat: beat, lane: lane, layout, snapshot) - p.y) <= Self.lineReach {
+                    return .pendingLine(id: clip.id, lane: lane, start: rangeSnap(beat))
+                }
                 return .pendingRange(id: clip.id, start: rangeSnap(beat), adding: modifiers.contains(.shift))
             }
-            let anchor = session.document.clips.first { $0.id == clip.id }?.anchorBeat ?? 0
-            return .pendingClip(id: clip.id, grab: beat - Double(anchor))
+            let anchor = session.document.clips.first { $0.id == clip.id }?.origin ?? 0
+            return .pendingClip(id: clip.id, grab: beat - anchor)
         }
         if !modifiers.contains(.shift) { session.selection = [] }
         return .emptyLane
+    }
+
+    /// How near the volume line a press in a clip's body has to be to be
+    /// taken for the line, with the clips showing. Tighter than a dot's
+    /// seven points: the line runs the whole clip, and the body under it
+    /// is where stretches are marked.
+    static let lineReach: CGFloat = 5
+
+    /// How far an ⌥-drag on a clip goes for one dB of its level.
+    static let pointsPerDB: CGFloat = 4
+
+    /// Whether a clip's own volume line can be worked on with the clips
+    /// showing: not a locked clip's, not in a lane folded to a strip, and
+    /// not while the clip is one of several selected - those move together,
+    /// from anywhere on them.
+    private func volumeLineLive(_ clip: ClipDrawItem, lane: Int, _ layout: TimelineLayout) -> Bool {
+        tool == .clips && !clip.locked && !layout.collapsed.contains(lane)
+            && !(session.selection.count > 1 && session.selection.contains(clip.id))
+    }
+
+    /// The dot of the clip's own volume line under `p`, if one is within
+    /// reach and not hidden by a trim.
+    private func volumeNode(at p: CGPoint, on clip: ClipDrawItem, lane: Int, _ layout: TimelineLayout) -> AutomationNode? {
+        let anchor = clip.origin
+        return clip.automation(nil).nodes(.volume).first {
+            $0.beat + anchor >= clip.geometry.start && $0.beat + anchor <= clip.geometry.end
+                && hypot(layout.x($0.beat + anchor) - p.x, layout.y(value: $0.value, kind: .volume, lane: lane) - p.y) < 7
+        }
+    }
+
+    /// Where a lane's volume line is at `beat`, in the clip's own row.
+    private func volumeLineY(atBeat beat: Double, lane: Int, _ layout: TimelineLayout,
+                             _ snapshot: TimelineSnapshot) -> CGFloat {
+        layout.y(value: snapshot.curves[lane].curve(.volume).value(at: beat), kind: .volume, lane: lane)
     }
 
     /// Automation is drawn only on a clip: a press outside every clip places
@@ -940,7 +1046,7 @@ struct TimelinePanel: View {
         // clip's edge can be grabbed from just outside it. Nodes hidden by a
         // trim are not on screen, and cannot be hit either.
         for clip in snapshot.clips where clip.lane == lane && !clip.locked {
-            let anchor = Double(clip.anchorBeat)
+            let anchor = clip.origin
             guard let hit = clip.automation(part).nodes(kind).first(where: {
                 $0.beat + anchor >= clip.geometry.start && $0.beat + anchor <= clip.geometry.end
                     && hypot(layout.x($0.beat + anchor) - p.x,
@@ -971,7 +1077,7 @@ struct TimelinePanel: View {
         let clip = clipHit(at: p, lane: lane, layout, snapshot).flatMap { $0.locked ? nil : $0 }
         if modifiers.contains(.option) {
             if let clip, let gesture = clip.automation(part).gestures.first(where: {
-                let local = beat - Double(clip.anchorBeat)
+                let local = beat - clip.origin
                 return $0.kind == kind && local >= $0.start && local <= $0.end
             }) {
                 session.perform { $0.removeGesture(gesture.id, clip: clip.id, part: part) }
@@ -1048,6 +1154,53 @@ struct TimelinePanel: View {
             markRange(id, from: start, to: rangeSnap(layout.beat(p.x)), adding: adding)
         case .range(let id, let start, let adding):
             markRange(id, from: start, to: rangeSnap(layout.beat(p.x)), adding: adding)
+        case .gain(let ids, let origin, let startY, let started):
+            if !started {
+                guard abs(value.translation.height) > 2 else { return }
+                session.beginGesture()
+                self.drag = .gain(ids: ids, origin: origin, startY: startY, started: true)
+            }
+            // Four points a dB: fine enough to land on one, and the whole
+            // range is still within a lane or two of travel.
+            let steps = Double(((startY - p.y) / Self.pointsPerDB).rounded())
+            session.perform(undoable: false, quiet: true) { document in
+                for id in ids { document.setGain(id, (origin[id] ?? 0) + steps) }
+            }
+            // What it has come to, in the line under the timeline: of one
+            // track its level, of several how far they have all gone.
+            let now = ids.count == 1
+                ? session.document.clips.first { $0.id == ids[0] }.map { String(format: "Track level %+.0f dB", $0.gainDB) }
+                : String(format: "%d tracks %+.0f dB from where each was", ids.count, steps)
+            let hint = (now ?? "Track level") + " · ⌥-double-click puts it back to 0 dB"
+            if session.hint != hint { session.hint = hint }
+        case .pendingLine(let id, let lane, let start):
+            guard moved > 3 else { return }
+            // Along the clip: a stretch, as anywhere else in its body.
+            guard abs(value.translation.height) > abs(value.translation.width) else {
+                self.drag = .range(id: id, start: start, adding: false)
+                markRange(id, from: start, to: rangeSnap(layout.beat(p.x)), adding: false)
+                return
+            }
+            // Up or down: a dot comes out of the line where it was pressed,
+            // at the line's own level, and the drag has hold of it - one
+            // movement, one undo step, as in the Volume lane.
+            let pressed = layout.beat(value.startLocation.x)
+            let level = snapshot.curves[lane].curve(.volume).value(at: pressed)
+            session.rangeSelection = nil
+            session.beginGesture()
+            var placed: AutomationNode?
+            session.perform(undoable: false, quiet: true) {
+                placed = $0.addAutomationNode(clip: id, part: nil, kind: .volume, beat: snap(pressed), value: level,
+                                              grids: grids)
+            }
+            guard let placed else {
+                self.drag = .nothing
+                return
+            }
+            // And goes where the hand already is: the movement that pulled
+            // it out is part of the drag, not a step before it.
+            self.drag = .node(clip: id, lane: lane, part: nil, kind: .volume, node: placed)
+            moveNode(clip: id, lane: lane, part: nil, kind: .volume, node: placed, to: p, layout)
         case .trim(let id, let edge, let started):
             if !started {
                 guard moved > 1 else { return }
@@ -1097,26 +1250,7 @@ struct TimelinePanel: View {
                 document.moveTempoAnchor(id, to: layout.beat(p.x), grids: grids)
             }
         case .node(let clip, let lane, let part, let kind, let node):
-            // Held to the clip: dragged past its edge, the point stops on it -
-            // and to its row: the value is read in the row it was grabbed in.
-            var beat = snap(layout.beat(p.x))
-            var level = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
-            let flags = NSEvent.modifierFlags
-            // ⇧ keeps the point on its beat: only its value moves.
-            if flags.contains(.shift), let anchor = session.document.clips.first(where: { $0.id == clip })?.anchorBeat {
-                beat = node.beat + Double(anchor)
-            }
-            // A stem's level catches on "unchanged" within half a dB, so
-            // putting it back is not a hunt for the pixel; ⌘ lets it past.
-            if kind == .volume, part != nil, !flags.contains(.command), abs(level - kind.restValue) < 0.5 {
-                level = kind.restValue
-            }
-            var stored: AutomationNode?
-            session.perform(undoable: false, quiet: true) { document in
-                stored = document.moveAutomationNode(clip: clip, part: part, kind: kind, from: node, toBeat: beat,
-                                                     value: level, grids: grids)
-            }
-            if let stored { self.drag = .node(clip: clip, lane: lane, part: part, kind: kind, node: stored) }
+            moveNode(clip: clip, lane: lane, part: part, kind: kind, node: node, to: p, layout)
         case .nodes(let origin, let current, let grab, let start, let lane, let started):
             if !started {
                 guard moved > 2 else { return }
@@ -1172,9 +1306,57 @@ struct TimelinePanel: View {
             let start = snapMarkStart(layout.beat(p.x) - grab, length: length, layout)
             let now = session.moveMark(ref, from: start, to: start + length) ?? ref
             self.drag = .markMove(ref: now, grab: grab, length: length, started: true)
-        case .emptyLane, .nothing:
+        case .emptyLane:
+            // A drag from empty lane draws a rectangle, and the clips it
+            // touches are selected - with ⇧, as well as those that were.
+            guard tool == .clips, moved > 3 else { return }
+            self.drag = .clipMarquee(origin: value.startLocation,
+                                     base: NSEvent.modifierFlags.contains(.shift) ? session.selection : [])
+            updateClipMarquee(from: value.startLocation, to: p, base: session.selection, layout, snapshot)
+        case .clipMarquee(let origin, let base):
+            updateClipMarquee(from: origin, to: p, base: base, layout, snapshot)
+        case .nothing:
             break
         }
+    }
+
+    /// One step of a drag that has hold of a point: the point goes to `p`,
+    /// and the drag keeps hold of it as it is stored.
+    private func moveNode(clip: UUID, lane: Int, part: Stem?, kind: AutomationKind, node: AutomationNode,
+                          to p: CGPoint, _ layout: TimelineLayout) {
+        let grids = session.grids
+        // Held to the clip: dragged past its edge, the point stops on it -
+        // and to its row: the value is read in the row it was grabbed in.
+        var beat = snap(layout.beat(p.x))
+        var level = layout.value(atY: p.y, kind: kind, lane: lane, part: part)
+        let flags = NSEvent.modifierFlags
+        // ⇧ keeps the point on its beat: only its value moves.
+        if flags.contains(.shift), let anchor = session.document.clips.first(where: { $0.id == clip })?.origin {
+            beat = node.beat + anchor
+        }
+        // A stem's level catches on "unchanged" within half a dB, so
+        // putting it back is not a hunt for the pixel; ⌘ lets it past.
+        if kind == .volume, part != nil, !flags.contains(.command), abs(level - kind.restValue) < 0.5 {
+            level = kind.restValue
+        }
+        var stored: AutomationNode?
+        session.perform(undoable: false, quiet: true) { document in
+            stored = document.moveAutomationNode(clip: clip, part: part, kind: kind, from: node, toBeat: beat,
+                                                 value: level, grids: grids)
+        }
+        if let stored { self.drag = .node(clip: clip, lane: lane, part: part, kind: kind, node: stored) }
+    }
+
+    /// The rectangle dragged out over the lanes, and the clips it touches
+    /// selected - on top of `base`, what was selected when a ⇧-drag began.
+    private func updateClipMarquee(from origin: CGPoint, to point: CGPoint, base: Set<UUID>,
+                                   _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
+        let rect = CGRect(x: min(origin.x, point.x), y: min(origin.y, point.y),
+                          width: abs(point.x - origin.x), height: abs(point.y - origin.y))
+        marquee = rect
+        let touched = snapshot.clips.filter { layout.rect(for: $0.geometry, lane: $0.lane).intersects(rect) }.map(\.id)
+        let picked = base.union(touched)
+        if session.selection != picked { session.selection = picked }
     }
 
     private func finish(_ value: DragGesture.Value, _ layout: TimelineLayout) {
@@ -1208,6 +1390,12 @@ struct TimelinePanel: View {
             // A ⇧-click keeps the stretches there are.
             if !adding { session.rangeSelection = nil }
             session.seek(toBeat: max(0, start))
+        case .pendingLine(_, _, let start):
+            // A click on the volume line is a click in the body: a dot
+            // comes only from pulling the line, so a double-click still
+            // opens the beatgrid and leaves nothing behind.
+            session.rangeSelection = nil
+            session.seek(toBeat: max(0, start))
         case .range:
             // Held to their clips and to whole beats; under a beat is none.
             session.rangeSelections = session.activeRanges
@@ -1228,6 +1416,12 @@ struct TimelinePanel: View {
         case .marquee:
             marquee = nil
             if automationSelection?.isEmpty == true { automationSelection = nil }
+        case .clipMarquee:
+            marquee = nil
+        case .pendingClip(let id, _):
+            // Pressed on one of several selected clips and let go without
+            // moving them: that one alone is selected, as in any list.
+            if session.selection.count > 1, !NSEvent.modifierFlags.contains(.shift) { session.selection = [id] }
         case .newMark:
             if let range = draftMark { session.addMark(from: range.lowerBound, to: range.upperBound) }
             draftMark = nil
@@ -1245,9 +1439,9 @@ struct TimelinePanel: View {
         let grids = session.grids
         let ids = session.selection.contains(id) ? session.selection : [id]
         guard let mode = session.moveMode.step else { return }
-        // ⌘ held: off the bar grid for this drag, onto single beats - the
-        // finest a clip can stand on.
-        let step = NSEvent.modifierFlags.contains(.command) ? 1 : mode
+        // ⌘ held: off the grid for this drag - the clip goes exactly where
+        // it is let go, whatever the Move menu says.
+        let step = NSEvent.modifierFlags.contains(.command) ? 0 : mode
         session.perform(undoable: false, quiet: true) { document in
             try document.moveClips(ids, dragging: id, anchorBeat: layout.beat(p.x) - grab,
                                    lane: lane, step: step, grids: grids)
@@ -1289,8 +1483,8 @@ struct TimelinePanel: View {
         return strip > 0 && y >= 0 && y < strip
     }
 
-    /// A stretch's ends land on the Move mode's grid - bars, half bars or
-    /// beats - and with ⌘ held on single beats whatever the mode.
+    /// A stretch's ends land on the Grid - bars, half bars or beats; a
+    /// finer grid, or none, is beats here - and with ⌘ held on single beats.
     private func rangeSnap(_ beat: Double) -> Double {
         let step = NSEvent.modifierFlags.contains(.command) ? 1.0 : Double(session.snapStep)
         return (beat / step).rounded() * step
@@ -1327,7 +1521,7 @@ struct TimelinePanel: View {
             let low = max(beats.lowerBound, clip.geometry.start)
             let high = min(beats.upperBound, clip.geometry.end)
             guard low <= high else { continue }
-            let anchor = Double(clip.anchorBeat)
+            let anchor = clip.origin
             let values = layout.valueRange(fromY: inRow.minY, toY: inRow.maxY, kind: kind, lane: clip.lane, part: part)
             let picked = clip.automation(part).selection(kind: kind, beats: (low - anchor)...(high - anchor), values: values)
             if !picked.nodes.isEmpty { selection.nodes[clip.id] = picked.nodes }
@@ -1580,9 +1774,9 @@ struct TimelinePanel: View {
         }
     }
 
-    /// Which lane of curves the timeline shows - the tools of the bar above
-    /// the ruler, here under the pointer - and, over a clip, its lane's stem
-    /// rows.
+    /// Which lane of curves the timeline shows - the Show switches of the
+    /// side pane, here under the pointer - and, over a clip, its lane's
+    /// stem rows.
     @ViewBuilder
     private func laneMenu(_ lane: Int?) -> some View {
         Menu("Show Lane") {
@@ -1688,7 +1882,7 @@ struct TimelinePanel: View {
         // pointed at has another value, and its tag another place.
         guard let clip = snapshot.clips.first(where: { $0.id == point.clip }),
               clip.automation(point.part).nodes(point.kind).contains(point.node) else { return false }
-        let at = CGPoint(x: layout.x(point.node.beat + Double(clip.anchorBeat)),
+        let at = CGPoint(x: layout.x(point.node.beat + clip.origin),
                          y: layout.y(value: point.node.value, kind: point.kind, lane: clip.lane, part: point.part))
         // The words the tag carries, as the drawing chooses them.
         let push = point.node.value - AutomationKind.volume.restValue
@@ -1716,6 +1910,9 @@ struct TimelinePanel: View {
     /// What the pointer is over and what can be done there, for the tip line.
     private func timelineHint(at p: CGPoint, point: NodeReadout?, _ layout: TimelineLayout,
                               _ snapshot: TimelineSnapshot) -> String? {
+        if let point, tool == .clips, point.part == nil {
+            return "A dot on the volume line: drag it to set the level and where it is, ⇧ keeps it on its beat. Click the number beside it to type a level; ⌥-click removes it, a double-click puts it back at rest."
+        }
         if point != nil {
             return "A dot: drag it up or down, ⇧ keeps it on its beat. Click the number beside it to type a value; right-click to reset or delete it. Drag across empty space to select several and move them together."
         }
@@ -1746,12 +1943,12 @@ struct TimelinePanel: View {
             return "The \(part.name) row: click to add a dot on its \(what), drag a dot up or down."
                 + (session.stemFocus && tool == .clips ? " With Focus on, pushing it above 0 dB lowers the other stems instead." : "")
         }
-        guard let clip else { return "Empty lane: drop a track from the library here. Right-click to paste." }
+        guard let clip else { return "Empty lane: drop a track from the library here, or drag across the lanes to select the tracks the rectangle touches (⌘A selects all). Right-click to paste." }
         if Self.inSectionStrip(p, clip, layout) {
             return "The song's sections: click one to select it - then Delete chops it out, or right-click to copy, duplicate or mix it. Right-click to rename a section or move its lines. The names are a first guess."
         }
         if let kind = tool.kind {
-            return "Drawing \(kind == .lowPass ? "low-pass" : kind == .highPass ? "high-pass" : kind.rawValue): click on the line to add a dot and drag it, drag elsewhere to select dots. Press A or 1 to go back to moving tracks."
+            return "Drawing \(kind == .lowPass ? "low-pass" : kind == .highPass ? "high-pass" : kind.rawValue): click on the line to add a dot and drag it, drag elsewhere to select dots. Click its Show switch again (beside the ruler), Done, or press A to go back to moving tracks."
         }
         let rect = layout.rect(for: clip.geometry, lane: lane)
         let edge = min(8, rect.width / 4)
@@ -1759,7 +1956,14 @@ struct TimelinePanel: View {
         if Self.inTitle(p, rect) {
             return "\(clip.title): drag here to move the track; hold ⌥ as you let go to put it there in the order - the others make room. Double-click for its beatgrid. Right-click for its options."
         }
-        return "Drag across the track to select part of it: Delete chops it out and closes the gap, Mix Selection at the top mixes it, right-click to copy, cut or add effects. ⇧-drag to select a part on a second track."
+        if session.selection.count > 1, session.selection.contains(clip.id) {
+            return "\(session.selection.count) tracks selected: drag any of them, anywhere on it, to move them all together; ⌥-drag up or down makes them all louder or quieter. Click one to select it alone; click empty space to let go of them."
+        }
+        if volumeLineLive(clip, lane: lane, layout),
+           abs(volumeLineY(atBeat: layout.beat(p.x), lane: lane, layout, snapshot) - p.y) <= Self.lineReach {
+            return "The volume line: drag it up or down to pull out a dot and set the level there. Drag a dot to move it, ⌥-click one to remove it. Dragging sideways from here still selects part of the track. ⌥-drag up or down: the whole track louder or quieter."
+        }
+        return "Drag across the track to select part of it: Delete chops it out and closes the gap, Mix Selection at the top mixes it, right-click to copy, cut or add effects. ⇧-drag to select a part on a second track. ⌥-drag up or down: the whole track louder or quieter."
     }
 
     private func hover(_ phase: HoverPhase, _ layout: TimelineLayout, _ snapshot: TimelineSnapshot) {
@@ -1841,10 +2045,19 @@ struct TimelinePanel: View {
         if tool == .clips, let lane = layout.lane(atY: p.y), let clip = clipHit(at: p, lane: lane, layout, snapshot) {
             let rect = layout.rect(for: clip.geometry, lane: lane)
             let edge = min(8, rect.width / 4)
-            if p.x - rect.minX < edge || rect.maxX - p.x < edge {
+            let live = volumeLineLive(clip, lane: lane, layout)
+            if live, overPoint != nil {
+                // A dot of the volume line: taken hold of from here.
+                NSCursor.crosshair.set()
+            } else if p.x - rect.minX < edge || rect.maxX - p.x < edge {
                 NSCursor.resizeLeftRight.set()
-            } else if !Self.inTitle(p, rect) {
-                // The body is time: a drag here marks a stretch.
+            } else if live, !Self.inTitle(p, rect), !Self.inSectionStrip(p, clip, layout),
+                      abs(volumeLineY(atBeat: beat, lane: lane, layout, snapshot) - p.y) <= Self.lineReach {
+                // The volume line: pulled up or down.
+                NSCursor.resizeUpDown.set()
+            } else if !Self.inTitle(p, rect), !(session.selection.count > 1 && session.selection.contains(clip.id)) {
+                // The body is time: a drag here marks a stretch - unless
+                // the clip is one of several selected, which move together.
                 NSCursor.iBeam.set()
             } else if clip.locked || session.moveMode.step == nil {
                 // Nothing to grab: the hand would promise a move.
@@ -2016,10 +2229,11 @@ struct LaneHeaders: View {
     /// The lanes top to bottom, as the timeline beside it draws them.
     let order: [Int]
     @Binding var tempoFolded: Bool
+    @Environment(\.accent) private var accent
 
     var body: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: TimelineLayout.rulerHeight)
+            shownCurves
             Text("Transitions")
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -2046,6 +2260,40 @@ struct LaneHeaders: View {
             Color.clear.frame(height: TimelineScrollbar.height + 1)
         }
         .background(AppTheme.panel)
+    }
+
+    /// Beside the ruler: which curves the tracks show to be drawn on -
+    /// volume, pan, the low-pass, the high-pass. A click shows one, on
+    /// every lane; a click on the one showing puts it away, and the tracks
+    /// are moved and cut again. These were a switch in the bar above the
+    /// timeline; here they sit with the lanes they act on, and the knobs
+    /// under them do the same for their own curves.
+    private var shownCurves: some View {
+        HStack(spacing: 3) {
+            Text("Show")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .padding(.trailing, 2)
+            ForEach(TimelineTool.allCases.filter { $0 != .clips }) { tool in
+                let on = session.tool == tool
+                Button { session.toggleShownCurves(tool) } label: {
+                    Text(tool.chip)
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 29, height: 17)
+                        .foregroundStyle(on ? Color.black : Color.secondary)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(on ? accent : Color.secondary.opacity(0.15)))
+                }
+                .buttonStyle(.plain)
+                .tip(tool.chipHelp, session)
+                .accessibilityLabel("Show \(tool.title) curves")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: TimelineLayout.rulerHeight)
     }
 
     /// Under the last lane: another lane, up to six, or one fewer. Both
@@ -2092,50 +2340,87 @@ struct LaneHeaders: View {
         return "Remove the bottom lane, Lane \(LaneStyle.number(bottom))"
     }
 
-    /// The top of a lane's header: its name, mute, solo and the button that
-    /// opens its stems, and its two knobs.
+    /// A lane's name, with the arrows that fold it away and the mark that
+    /// lights while it sounds.
+    private func laneName(_ lane: Int) -> some View {
+        HStack(spacing: 3) {
+            LaneFoldButton(folded: false) { session.setLaneCollapsed(lane, true) }
+                .help("Fold lane \(LaneStyle.number(lane)) away to a strip - its clips play on, and the other lanes get the room")
+            Text("Lane \(LaneStyle.number(lane))")
+                .font(.callout.weight(.semibold))
+                .fixedSize()
+            // The playhead is the engine's frame counter, which
+            // nothing observes, so the mark polls it - and is
+            // handed a plain Bool, since a TimelineView's child
+            // only redraws when its inputs change.
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                LanePlayMark(on: session.isPlaying && session.document.soundingLanes(
+                    atBeat: session.playheadBeat(), grids: session.grids, laneMask: session.laneMask
+                ).contains(lane), color: LaneStyle.color(lane, session.document.lanes))
+            }
+        }
+    }
+
+    /// A lane's mute, solo and the button that opens its stems.
+    private func laneSwitches(_ lane: Int, _ state: LaneSettings, expanded: Bool) -> some View {
+        HStack(spacing: 4) {
+            LaneToggle(title: "M", on: state.muted, tint: .yellow) { session.toggleLaneMute(lane) }
+                .help("Mute lane \(LaneStyle.number(lane))")
+            LaneToggle(title: "S", on: state.solo, tint: .green) { session.toggleLaneSolo(lane) }
+                .help("Solo lane \(LaneStyle.number(lane))")
+            LaneExpandButton(on: expanded) { session.setLaneExpanded(lane, !expanded) }
+                .help(expanded ? "Fold the stems of lane \(LaneStyle.number(lane)) away"
+                               : "Show the stems of lane \(LaneStyle.number(lane))'s clips - drums, bass, vocals and the rest, each a row with its own level, mute and automation. Songs never separated are separated now.")
+        }
+    }
+
+    /// The first `count` of a lane's knobs in a row. Keyed by lane, like the
+    /// rest of the header: in the live set a lane's knobs move with its row.
+    private func laneKnobs(_ lane: Int, count: Int, spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            ForEach(0..<min(count, LaneKnobMath.knobsPerLane), id: \.self) { knob in
+                let slot = LaneKnobMath.slot(lane: lane, knob: knob)
+                // Lit only while the timeline still shows its curves:
+                // another lane of curves picked above lets go of it.
+                // The function alone is read here, not the value: the
+                // headers must not be laid out again on every step of a
+                // turned knob.
+                let function = LaneKnobController.shared.setup.slots[slot].function
+                let shows = session.tool.kind.map { function.automationKinds.contains($0) } ?? false
+                LaneKnob(slot: slot, selected: session.selectedKnob == .lane(slot: slot) && shows) { state, clicked in
+                    session.pickKnob(slot: slot, state: state, clicked: clicked)
+                }
+            }
+        }
+    }
+
+    /// A lane's header where the lane is tall enough: its name and switches
+    /// on one line, and its three knobs - filter, volume, pan - in a row
+    /// under it, as wide as the row of stem knobs that may follow.
+    private func laneFull(_ lane: Int, _ state: LaneSettings, expanded: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 0) {
+                laneName(lane)
+                Spacer(minLength: 4)
+                laneSwitches(lane, state, expanded: expanded)
+                    .padding(.trailing, 6)
+            }
+            laneKnobs(lane, count: LaneKnobMath.knobsPerLane, spacing: 11)
+        }
+    }
+
+    /// A low lane's header: its name over its switches, and beside them the
+    /// two knobs there is room for - its third is in the taller layout, and
+    /// in Settings.
     private func laneTop(_ lane: Int, _ state: LaneSettings, expanded: Bool) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 3) {
-                    LaneFoldButton(folded: false) { session.setLaneCollapsed(lane, true) }
-                        .help("Fold lane \(LaneStyle.number(lane)) away to a strip - its clips play on, and the other lanes get the room")
-                    Text("Lane \(LaneStyle.number(lane))")
-                        .font(.callout.weight(.semibold))
-                    // The playhead is the engine's frame counter, which
-                    // nothing observes, so the mark polls it - and is
-                    // handed a plain Bool, since a TimelineView's child
-                    // only redraws when its inputs change.
-                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                        LanePlayMark(on: session.isPlaying && session.document.soundingLanes(
-                            atBeat: session.playheadBeat(), grids: session.grids, laneMask: session.laneMask
-                        ).contains(lane), color: LaneStyle.color(lane, session.document.lanes))
-                    }
-                }
-                HStack(spacing: 4) {
-                    LaneToggle(title: "M", on: state.muted, tint: .yellow) { session.toggleLaneMute(lane) }
-                        .help("Mute lane \(LaneStyle.number(lane))")
-                    LaneToggle(title: "S", on: state.solo, tint: .green) { session.toggleLaneSolo(lane) }
-                        .help("Solo lane \(LaneStyle.number(lane))")
-                    LaneExpandButton(on: expanded) { session.setLaneExpanded(lane, !expanded) }
-                        .help(expanded ? "Fold the stems of lane \(LaneStyle.number(lane)) away"
-                                       : "Show the stems of lane \(LaneStyle.number(lane))'s clips - drums, bass, vocals and the rest, each a row with its own level, mute and automation. Songs never separated are separated now.")
-                }
+                laneName(lane)
+                laneSwitches(lane, state, expanded: expanded)
             }
             Spacer(minLength: 4)
-            // Keyed by lane, like the rest of the header: in the live set
-            // a lane's knobs move with its row.
-            HStack(spacing: 2) {
-                ForEach(0..<LaneKnobMath.knobsPerLane, id: \.self) { knob in
-                    let slot = LaneKnobMath.slot(lane: lane, knob: knob)
-                    // Lit only while the timeline still shows its curves: another
-                    // tool picked in the bar lets go of it.
-                    LaneKnob(slot: slot, selected: session.selectedKnob == .lane(slot: slot) && session.tool != .clips) { function in
-                        session.pickKnob(slot: slot, function: function)
-                    }
-                }
-            }
-            .padding(.trailing, 6)
+            laneKnobs(lane, count: 2, spacing: 2)
+                .padding(.trailing, 6)
         }
     }
 
@@ -2203,13 +2488,16 @@ struct LaneHeaders: View {
     private func openHeader(_ lane: Int, _ state: LaneSettings) -> some View {
         let expanded = session.expandedLanes.contains(lane)
         LaneRowLayout(expanded: expanded, stems: session.shownStems.count, stemScale: session.stemScale) {
-            // The stems' level knobs under the lane's own, where the lane
-            // is tall enough for both rows.
+            // As much as the lane's height has room for: the name, the
+            // three knobs and the stems' level knobs under each other; then
+            // without the stems' knobs; then, in a low lane, the name and two
+            // knobs side by side.
             ViewThatFits(in: .vertical) {
                 VStack(alignment: .leading, spacing: 5) {
-                    laneTop(lane, state, expanded: expanded)
+                    laneFull(lane, state, expanded: expanded)
                     stemKnobs(lane, state)
                 }
+                laneFull(lane, state, expanded: expanded)
                 laneTop(lane, state, expanded: expanded)
             }
             .padding(.leading, 12)

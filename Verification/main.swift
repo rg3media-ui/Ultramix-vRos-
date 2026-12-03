@@ -245,8 +245,12 @@ section("nudge: a beat at a time, with its tempo point and automation") {
 }
 
 section("move mode: what a drag snaps to") {
-    check(MoveMode.off.step == nil && MoveMode.free.step == 1 && MoveMode.half.step == 2 && MoveMode.full.step == 4,
-          "steps: off none, free 1, half 2, full 4")
+    check(MoveMode.off.step == nil && MoveMode.beat.step == 1 && MoveMode.half.step == 2 && MoveMode.full.step == 4
+          && MoveMode.eighth.step == 0.5 && MoveMode.sixteenth.step == 0.25 && MoveMode.free.step == 0,
+          "steps: off none, free 0, 1/16 a quarter, 1/8 a half, beat 1, half bar 2, bar 4")
+    check(MoveMode.read("free") == .beat && MoveMode.read(nil) == .full && MoveMode.read("loose") == .free
+          && MoveMode.read("half") == .half && MoveMode.read("nonsense") == .full,
+          "a Mac that had the old Free - a beat - keeps a beat")
     var doc = MixDocument(laneCount: 3)
     let a = try! doc.addClip(trackID: trackA, grid: testGrid, lane: 0, startBeat: 16, grids: grids)
     try! doc.moveClips([a], dragging: a, anchorBeat: 26.6, lane: 0, step: 1, grids: grids)
@@ -266,6 +270,89 @@ section("move mode: what a drag snaps to") {
     // the two beats before it trimmed off (see `lowestAnchor`).
     check(doc.clips[0].anchorBeat == 0 && near(doc.clips[0].trimStart, 2, 1e-9),
           "free: a drag past the start puts bar one on beat 0: \(doc.clips[0].anchorBeat)")
+}
+
+section("grid: a clip moved by a sixteenth, an eighth, or freely") {
+    var doc = MixDocument(laneCount: 3)
+    let a = try! doc.addClip(trackID: trackA, grid: testGrid, lane: 0, startBeat: 16, grids: grids)
+    check(doc.clips[0].origin == 20 && doc.clips[0].offset == 0, "placed on bar line 20")
+    doc.addAutomationNode(clip: a, kind: .volume, beat: 30, value: -6, grids: grids)
+    doc.addAutomationNode(clip: a, kind: .volume, beat: 40, value: 0, grids: grids)
+    let before = LanePlan(document: doc, lane: 0, grids: grids).volume
+    let shapeBefore = doc.geometry(doc.clips[0], grids)!
+
+    // 1/16: the nearest quarter beat.
+    try! doc.moveClips([a], dragging: a, anchorBeat: 26.3, lane: 0, step: 0.25, grids: grids)
+    check(doc.clips[0].anchorBeat == 26 && doc.clips[0].offset == 0.25 && doc.clips[0].origin == 26.25,
+          "1/16: on the quarter beat: \(doc.clips[0].origin)")
+    check(doc.clips[0].tempoAnchorBeat == 26, "the tempo point goes by the whole beats: \(doc.clips[0].tempoAnchorBeat)")
+    let shape = doc.geometry(doc.clips[0], grids)!
+    check(near(shape.start - shapeBefore.start, 6.25, 1e-9) && near(shape.fileStart - shapeBefore.fileStart, 6.25, 1e-9),
+          "the clip itself moved 6.25 beats: \(shape.start - shapeBefore.start)")
+    // The automation goes with the audio, to the quarter beat.
+    let after = LanePlan(document: doc, lane: 0, grids: grids).volume
+    check(stride(from: 30.0, through: 40, by: 0.5).allSatisfy { abs(after.value(at: $0 + 6.25) - before.value(at: $0)) < 1e-9 },
+          "the volume curve moved exactly as far")
+    // 1/8: the nearest half beat.
+    try! doc.moveClips([a], dragging: a, anchorBeat: 26.8, lane: 0, step: 0.5, grids: grids)
+    check(doc.clips[0].origin == 27, "1/8: back on a beat, exactly: \(doc.clips[0].origin)")
+    check(doc.clips[0].offset == 0, "and no offset left over")
+    try! doc.moveClips([a], dragging: a, anchorBeat: 27.3, lane: 0, step: 0.5, grids: grids)
+    check(doc.clips[0].origin == 27.5, "1/8: on the half beat: \(doc.clips[0].origin)")
+    // Free: where it was let go, to a thousandth.
+    try! doc.moveClips([a], dragging: a, anchorBeat: 31.23456, lane: 0, step: 0, grids: grids)
+    check(near(doc.clips[0].origin, 31.235, 1e-9) && doc.clips[0].anchorBeat == 31,
+          "free: exactly there, to a thousandth: \(doc.clips[0].origin)")
+    // Bar: back on a bar line, nothing of the offset kept.
+    try! doc.moveClips([a], dragging: a, anchorBeat: 31.235, lane: 0, grids: grids)
+    check(doc.clips[0].origin == 32 && doc.clips[0].offset == 0, "bar: on bar line 32: \(doc.clips[0].origin)")
+
+    // A selection keeps its shape to the quarter beat.
+    var two = MixDocument(laneCount: 3)
+    let x = try! two.addClip(trackID: trackA, grid: testGrid, lane: 0, startBeat: 16, grids: grids)
+    let y = try! two.addClip(trackID: trackA, grid: testGrid, lane: 1, startBeat: 200, grids: grids)
+    try! two.moveClips([y], dragging: y, anchorBeat: 204.75, lane: 1, step: 0.25, grids: grids)
+    let gap = two.clips[1].origin - two.clips[0].origin
+    try! two.moveClips([x, y], dragging: x, anchorBeat: 40.5, lane: 0, step: 0.25, grids: grids)
+    check(two.clips[0].origin == 40.5 && near(two.clips[1].origin - two.clips[0].origin, gap, 1e-9),
+          "together: the gap kept exactly: \(two.clips.map(\.origin))")
+
+    // ⌥← ⌥→ by a sixteenth.
+    try! two.nudgeClips([x], by: 0.25, grids: grids)
+    check(two.clips[0].origin == 40.75, "nudged a sixteenth: \(two.clips[0].origin)")
+    try! two.nudgeClips([x], by: -0.25, grids: grids)
+    try! two.nudgeClips([x], by: -0.25, grids: grids)
+    check(two.clips[0].origin == 40.25, "and back past where it was: \(two.clips[0].origin)")
+    try! two.nudgeClips([x], byBeats: 1, grids: grids)
+    check(two.clips[0].origin == 41.25, "a whole beat keeps the quarter: \(two.clips[0].origin)")
+
+    // Towards the start on a fine grid: bar one right on beat 0, no further.
+    try! two.moveClips([x], dragging: x, anchorBeat: -3, lane: 0, step: 0.25, grids: grids)
+    check(two.clips[0].origin == 0, "1/16 past the start: bar one on beat 0: \(two.clips[0].origin)")
+    check((try? two.nudgeClips([x], by: -0.25, grids: grids)) == nil, "and no nudge past it")
+
+    // Split, duplicate and copy keep the clip off the beat as it was.
+    try! two.moveClips([x], dragging: x, anchorBeat: 8.75, lane: 0, step: 0.25, grids: grids)
+    let xs = two.geometry(two.clips[0], grids)!
+    _ = try! two.splitClip(x, at: xs.start + 40, grids: grids)
+    check(two.clips.filter { $0.lane == 0 }.allSatisfy { $0.origin == 8.75 }, "split: both halves where the clip was")
+
+    // Saved and opened again: exactly where it was; a clip on the beat
+    // saves as it always has, with no offset written.
+    let data = try! JSONEncoder().encode(two)
+    let back = try! JSONDecoder().decode(MixDocument.self, from: data)
+    check(back.clips.map(\.origin) == two.clips.map(\.origin), "saved and opened: the same places")
+    var onBeat = Clip(trackID: trackA, lane: 0, anchorBeat: 12)
+    check(!String(data: try! JSONEncoder().encode(onBeat), encoding: .utf8)!.contains("offset"),
+          "a clip on the beat writes no offset")
+    onBeat.setOrigin(12.5)
+    check(String(data: try! JSONEncoder().encode(onBeat), encoding: .utf8)!.contains("\"offset\":0.5"),
+          "one off it does")
+    // A hair from a beat is that beat.
+    onBeat.setOrigin(13.0000001)
+    check(onBeat.anchorBeat == 13 && onBeat.offset == 0, "a hair off a beat is on it")
+    onBeat.setOrigin(-0.25)
+    check(onBeat.anchorBeat == -1 && onBeat.offset == 0.75 && onBeat.origin == -0.25, "below zero, the whole beat below")
 }
 
 section("tempo strip: point labels do not overlap") {
@@ -403,15 +490,25 @@ section("drag: the whole selection travels together") {
     catch { refused = true }
     check(refused && pair == blocked, "a blocked selection does not move at all")
 
-    // Neither does one that would push a clip before the start of the mix.
+    // One dragged towards the start goes as far as its first clip can and
+    // stops there, all of it together - it is not refused, which left a
+    // whole mix selected and a drag that did nothing.
     var early = MixDocument(laneCount: 3)
     let first = try! early.addClip(trackID: trackA, grid: testGrid, lane: 0, startBeat: 0, grids: grids)
     let second = try! early.addClip(trackID: trackB, grid: gridB, lane: 1, startBeat: 400, grids: grids)
     let atStart = early
-    refused = false
-    do { try early.moveClips([first, second], dragging: second, anchorBeat: 4, lane: 1, grids: grids) }
-    catch { refused = true }
-    check(refused && early == atStart, "nothing is dragged off the front of the mix")
+    try! early.moveClips([first, second], dragging: second, anchorBeat: 4, lane: 1, grids: grids)
+    check(atStart.clips[0].anchorBeat == 4 && early.clips[0].anchorBeat == 0 && near(early.clips[0].trimStart, 2, 1e-9),
+          "dragged far past the front: the first clip's bar one stops on the start of the mix, its two beats of pickup trimmed")
+    check(early.clips[1].anchorBeat == atStart.clips[1].anchorBeat - 4,
+          "and the other came the same four beats with it, no further: \(early.clips[1].anchorBeat)")
+    let stopped = early
+    try! early.moveClips([first, second], dragging: second, anchorBeat: 4, lane: 1, grids: grids)
+    check(early == stopped, "dragged again from there, nothing moves and nothing is refused")
+    // To the right there is always room: the whole selection, by as much.
+    try! early.moveClips([first, second], dragging: first, anchorBeat: 32, lane: 0, grids: grids)
+    check(early.clips[0].anchorBeat == 32 && early.clips[1].anchorBeat == stopped.clips[1].anchorBeat + 32,
+          "both 32 beats later: \(early.clips.map(\.anchorBeat))")
 
     // One clip is a selection of one, and lands on a bar line as before.
     var single = MixDocument(laneCount: 3)
@@ -4694,6 +4791,17 @@ section("lane knobs: neutral does nothing, the ends are where they should be") {
     check(LaneKnobMath.filterPosition(KnobState(function: .lowPass, value: 0)) == -1, "LPF 0 closes fully")
     check(LaneKnobMath.filterPosition(KnobState(function: .highPass, value: 127)) == 1, "HPF 127 closes fully")
     check(LaneKnobMath.filterPosition(KnobState(function: .lowPass, value: 126)) < 0, "LPF 126 is a filter")
+    // The one-knob filter: out at 64 exactly, a low-pass below, a high-pass
+    // above, and all the way at either end.
+    check(KnobFunction.filter.neutral == 64 && KnobFunction.filter.bipolar, "the filter rests in its middle")
+    check(LaneKnobMath.filterPosition(KnobState(function: .filter, value: 0)) == -1, "filter 0 is a low-pass fully closed")
+    check(LaneKnobMath.filterPosition(KnobState(function: .filter, value: 127)) == 1, "filter 127 is a high-pass fully closed")
+    check(LaneKnobMath.filterPosition(KnobState(function: .filter, value: 32)) == -0.5, "filter 32: half way to the low-pass")
+    check(LaneKnobMath.filterPosition(KnobState(function: .filter, value: 63)) == -1.0 / 64
+          && LaneKnobMath.filterPosition(KnobState(function: .filter, value: 65)) == 1.0 / 63, "one step either side of the middle")
+    check(LaneKnobMath.gains(KnobState(function: .filter, value: 0)) == (1, 1), "the filter leaves the level alone")
+    check(KnobFunction(code: KnobFunction.filter.code) == .filter && KnobFunction(code: 7) == .lowPass,
+          "the filter has a code of its own; a code no function has reads as a low-pass")
     check(LaneKnobMath.gains(KnobState(function: .volume, value: 0)) == (0, 0), "VOL 0 is silence")
     check(near(LaneKnobMath.gains(KnobState(function: .volume, value: 64)).left, 0.2540, 0.0001), "VOL 64 ≈ −11.9 dB")
     let hardLeft = LaneKnobMath.gains(KnobState(function: .pan, value: 0))
@@ -4703,35 +4811,36 @@ section("lane knobs: neutral does nothing, the ends are where they should be") {
     check(LaneKnobMath.gains(KnobState(function: .pan, value: 200)) == hardRight, "values held to 127")
 }
 
-section("lane knobs: twelve knobs in two words") {
-    check(LaneKnobMath.slotCount == 12, "two knobs for each of six lanes")
+section("lane knobs: eighteen knobs in three words") {
+    check(LaneKnobMath.slotCount == 18, "three knobs for each of six lanes")
     var knobs: [KnobState] = []
-    let values = [0, 127, 64, 1, 126, 99, 5, 77, 13, 120, 42, 88]
+    let values = [0, 127, 64, 1, 126, 99, 5, 77, 13, 120, 42, 88, 3, 111, 64, 127, 0, 59]
     for slot in 0..<LaneKnobMath.slotCount {
-        knobs.append(KnobState(function: KnobFunction.allCases[slot % 4], value: values[slot]))
+        knobs.append(KnobState(function: KnobFunction.allCases[slot % KnobFunction.allCases.count], value: values[slot]))
     }
     let words = LaneKnobMath.pack(knobs)
     for slot in 0..<LaneKnobMath.slotCount {
         check(LaneKnobMath.unpack(words, slot: slot) == knobs[slot], "slot \(slot)")
     }
-    check(LaneKnobMath.slot(lane: 2, knob: 1) == 5, "lane 3's second knob is the sixth")
-    check(LaneKnobMath.slot(lane: 5, knob: 1) == 11, "lane 6's second knob is the twelfth")
-    // A lane's pair never straddles the two words.
+    check(LaneKnobMath.slot(lane: 2, knob: 1) == 7, "lane 3's second knob is the eighth")
+    check(LaneKnobMath.slot(lane: 5, knob: 2) == 17, "lane 6's third knob is the eighteenth")
+    // A lane's three never straddle two words.
     for lane in 0..<Clip.maxLanes {
         let first = LaneKnobMath.slot(lane: lane, knob: 0) / LaneKnobMath.slotsPerWord
-        let second = LaneKnobMath.slot(lane: lane, knob: 1) / LaneKnobMath.slotsPerWord
-        check(first == second, "lane \(lane + 1)'s knobs share a word")
+        let last = LaneKnobMath.slot(lane: lane, knob: LaneKnobMath.knobsPerLane - 1) / LaneKnobMath.slotsPerWord
+        check(first == last, "lane \(lane + 1)'s knobs share a word")
     }
-    let lowOnly = LaneKnobMath.pack(Array(knobs.prefix(6)) + KnobSetup.standard.slots.suffix(6).map {
+    let lowOnly = LaneKnobMath.pack(Array(knobs.prefix(6)) + KnobSetup.standard.slots.suffix(12).map {
         KnobState(function: $0.function, value: 0)
     })
-    check(lowOnly.low == words.low, "lanes 1-3 do not touch the second word")
+    check(lowOnly.low == words.low, "lanes 1-2 do not touch the other words")
+    check(words.low != 0 && words.mid != 0 && words.high != 0 && words.mid != words.low, "all three words are used")
 }
 
 section("lane knobs: learn, forget, and what is kept") {
     var setup = KnobSetup.standard
-    check(setup.slots.map(\.function) == Array(repeating: [KnobFunction.lowPass, .highPass], count: Clip.maxLanes).flatMap { $0 },
-          "defaults: a low-pass and a high-pass on every lane")
+    check(setup.slots.map(\.function) == Array(repeating: [KnobFunction.filter, .volume, .pan], count: Clip.maxLanes).flatMap { $0 },
+          "defaults: the one-knob filter, a volume and a pan on every lane")
     let cc21 = MIDIControlChange(channel: 1, controller: 21, value: 90)
     setup.learn(slot: 0, from: cc21)
     check(setup.slots(matching: cc21) == [0], "A1 learned")
@@ -4753,16 +4862,29 @@ section("lane knobs: learn, forget, and what is kept") {
     setup.forget(slot: 3)
     check(!setup.slots[3].isAssigned && setup.slots[3].function == .pan, "forget keeps the function")
 
-    // A setup stored when a mix had three lanes: six knobs. What was learned
-    // stays; lanes 4-6 get the standard knobs.
-    var six = KnobSetup(slots: Array(KnobSetup.standard.slots.prefix(6)))
+    // A setup stored when a lane had two knobs and a mix three lanes: six
+    // knobs, a low-pass and a high-pass each, and no count of knobs a lane.
+    // What was learned stays with its own lane's knob; every lane gets the
+    // third knob, and lanes 4-6 the standard ones.
+    var six = KnobSetup(slots: (0..<6).map { KnobAssignment(function: $0 % 2 == 0 ? .lowPass : .highPass) },
+                        knobsPerLane: nil)
     six.learn(slot: 4, from: MIDIControlChange(channel: 3, controller: 74, value: 0))
     six.slots[5].function = .volume
     six.save(defaults)
     let grown = KnobSetup.load(defaults)
-    check(grown.slots.count == 12, "six stored knobs load as twelve: \(grown.slots.count)")
-    check(Array(grown.slots.prefix(6)) == six.slots, "what was learned for lanes 1-3 is kept")
-    check(Array(grown.slots.suffix(6)) == Array(KnobSetup.standard.slots.suffix(6)), "lanes 4-6 start standard")
+    check(grown.slots.count == 18, "six stored knobs load as eighteen: \(grown.slots.count)")
+    check(grown.knobsPerLane == 3, "and as three a lane from now on")
+    for lane in 0..<3 {
+        check(grown.slots[lane * 3] == six.slots[lane * 2] && grown.slots[lane * 3 + 1] == six.slots[lane * 2 + 1],
+              "lane \(lane + 1) keeps its two knobs as they were")
+        check(grown.slots[lane * 3 + 2] == KnobAssignment(function: .pan), "lane \(lane + 1) gets the pan")
+    }
+    check(grown.slots[6].isAssigned && grown.slots[6].controller == 74 && grown.slots[7].function == .volume,
+          "lane 3's learned knob and its changed function are on lane 3 still")
+    check(Array(grown.slots.suffix(9)) == Array(KnobSetup.standard.slots.suffix(9)), "lanes 4-6 start standard")
+    // Stored again it is three a lane, and loads as it is.
+    grown.save(defaults)
+    check(KnobSetup.load(defaults) == grown, "the grown setup round-trips")
     defaults.removePersistentDomain(forName: "ultramix.verify.knobs")
 }
 
@@ -4827,7 +4949,7 @@ section("lane knobs: at rest the mix is bit-identical; turned, they act on their
         return diff / energy
     }
     let dark = renderMix(plan, from: from, count: count, knobs: knobs {
-        for slot in [0, 2, 4] { $0[slot] = KnobState(function: .lowPass, value: 0) }
+        for lane in 0..<3 { $0[LaneKnobMath.slot(lane: lane, knob: 0)] = KnobState(function: .lowPass, value: 0) }
     })
     // The synthetic track is a sine kick under noise hats, and the kick
     // lies below the low-pass's 90 Hz: what goes is the hats.
@@ -4840,7 +4962,7 @@ section("lane knobs: at rest the mix is bit-identical; turned, they act on their
         samples[44_100..<count].reduce(0) { $0 + Double($1) * Double($1) }
     }
     let thin = renderMix(plan, from: from, count: count, knobs: knobs {
-        for slot in [1, 3, 5] { $0[slot] = KnobState(function: .highPass, value: 127) }
+        for lane in 0..<3 { $0[LaneKnobMath.slot(lane: lane, knob: 1)] = KnobState(function: .highPass, value: 127) }
     })
     let kept = energy(thin) / energy(plain)
     check(kept < 0.05, "HPF 127 removes the kick: \(kept)")
@@ -4848,7 +4970,7 @@ section("lane knobs: at rest the mix is bit-identical; turned, they act on their
 
     // Pan hard left on every lane: the right channel falls silent.
     let left = renderMix(plan, from: from, count: count, knobs: knobs {
-        for slot in [1, 3, 5] { $0[slot] = KnobState(function: .pan, value: 0) }
+        for lane in 0..<3 { $0[LaneKnobMath.slot(lane: lane, knob: 2)] = KnobState(function: .pan, value: 0) }
     })
     let rightPeak = left[(count + 44_100)...].map(abs).max() ?? 1
     check(rightPeak < 1e-5, "PAN 0 empties the right: \(rightPeak)")
@@ -4967,6 +5089,22 @@ section("rec: knob values as automation, and a touch pass on the clip") {
           "volume along the fader taper, as drawing")
     check(KnobFunction.volume.automationKind == .volume && KnobFunction.lowPass.automationKind == .lowPass,
           "each knob writes its own kind")
+    // The one-knob filter writes both filters, each as the knob is heard:
+    // below the middle the low-pass closes and the high-pass rests, above
+    // it the other way round, and in the middle both rest.
+    check(KnobFunction.filter.automationKinds == [.lowPass, .highPass]
+          && KnobFunction.pan.automationKinds == [.pan], "the filter writes both filters")
+    for value in [0, 20, 63, 64, 65, 100, 127] {
+        let heard = LaneKnobMath.filterPosition(KnobState(function: .filter, value: value))
+        let low = KnobFunction.filter.automationValue(value, for: .lowPass)
+        let high = KnobFunction.filter.automationValue(value, for: .highPass)
+        check(AutomationKind.filterPosition(lowPass: low) + AutomationKind.filterPosition(highPass: high) == heard,
+              "filter \(value): recorded as heard (\(low), \(high) for \(heard))")
+        check(value >= 64 ? low == AutomationKind.lowPass.restValue : high == AutomationKind.highPass.restValue,
+              "filter \(value): the other filter rests")
+    }
+    check(KnobFunction.volume.automationValue(90, for: .volume) == KnobFunction.volume.automationValue(90),
+          "a knob with one kind writes it as before")
 
     // testGrid clip on lane 0 from startBeat 0: anchor 4, visible 2 … 242.
     var doc = MixDocument(laneCount: 3)

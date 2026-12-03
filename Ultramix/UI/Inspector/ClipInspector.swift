@@ -58,9 +58,9 @@ struct ClipInspector: View {
             }
             Section("Grid") {
                 LabeledContent("Bar 1 at") {
-                    Text(barBeat(clip.anchorBeat)).monospacedDigit()
+                    Text(barBeat(clip.anchorBeat) + Self.offsetLabel(clip.offset)).monospacedDigit()
                 }
-                .help("Where the track's first downbeat sits on the timeline. ⌥← ⌥→ move the clip a beat.")
+                .help("Where the track's first downbeat sits on the timeline - bar.beat, and past the beat by how much where it is off it. ⌥← ⌥→ move the clip a beat, or a step of the Grid where that is finer.")
                 Toggle(isOn: Binding(get: { clip.locked },
                                      set: { value in session.perform { $0.setLocked(clip.id, value) } })) {
                     Label("Locked", systemImage: clip.locked ? "lock.fill" : "lock.open")
@@ -409,6 +409,18 @@ struct ClipInspector: View {
     }
 
     /// A timeline beat as bar.beat, counting from 1.1.
+    /// How far past the beat a clip stands: "", "+¼", "+½", "+¾", or the
+    /// thousandths of a beat a free move left.
+    static func offsetLabel(_ offset: Double) -> String {
+        guard offset > 0 else { return "" }
+        switch offset {
+        case 0.25: return " +¼"
+        case 0.5: return " +½"
+        case 0.75: return " +¾"
+        default: return String(format: " +%.3f", offset)
+        }
+    }
+
     private func barBeat(_ beat: Int) -> String {
         let bar = Int((Double(beat) / Double(Clip.beatsPerBar)).rounded(.down))
         let inBar = beat - bar * Clip.beatsPerBar

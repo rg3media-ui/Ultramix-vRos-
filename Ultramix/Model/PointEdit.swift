@@ -37,7 +37,7 @@ nonisolated extension MixDocument {
         for (id, nodes) in selection.nodes where !nodes.isEmpty {
             guard let i = index(of: id) else { continue }
             lane = clips[i].lane
-            let anchor = Double(clips[i].anchorBeat)
+            let anchor = clips[i].origin
             timeline += nodes.map { AutomationNode(beat: $0.beat + anchor, value: $0.value, tension: $0.tension) }
         }
         guard let first = timeline.map(\.beat).min() else { return nil }
@@ -59,7 +59,7 @@ nonisolated extension MixDocument {
         guard !clips[i].locked else {
             throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
         }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let span = (shape.start - anchor)...(shape.end - anchor)
         let from = beat - anchor
         let placed = board.nodes.map { AutomationNode(beat: from + $0.beat, value: $0.value, tension: $0.tension) }
@@ -134,7 +134,7 @@ nonisolated extension MixDocument {
         guard let held = heldRange(range, grids: grids), let i = index(of: held.clip) else {
             throw EditError("Select at least a beat inside the clip.")
         }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (low, high) = (held.start - anchor, held.end - anchor)
         var rows: [AutomationClipboard.Row] = []
         for part in [nil] + Stem.allCases.map(Optional.some) {
@@ -165,7 +165,7 @@ nonisolated extension MixDocument {
         guard !clips[i].locked else {
             throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
         }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let span = (shape.start - anchor)...(shape.end - anchor)
         let (low, high) = (beat - anchor, beat - anchor + board.length)
         guard low < span.upperBound, high > span.lowerBound else {
@@ -198,7 +198,7 @@ nonisolated extension MixDocument {
         guard !clips[i].locked else {
             throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
         }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (low, high) = (held.start - anchor, held.end - anchor)
         for part in [nil] + Stem.allCases.map(Optional.some) {
             let drawn = automation(i, part)
@@ -287,7 +287,7 @@ nonisolated extension MixDocument {
         guard !clips[i].locked else {
             throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
         }
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (low, high) = (held.start - anchor, held.end - anchor)
         let silent = Automation.silenceDB
         for stem in Stem.allCases where !preset.kept.contains(stem) {
@@ -315,7 +315,7 @@ nonisolated extension MixDocument {
             throw EditError("The clip is locked, so its automation cannot be changed. Unlock it first.")
         }
         let kind = sweep.kind
-        let anchor = Double(clips[i].anchorBeat)
+        let anchor = clips[i].origin
         let (low, high) = (held.start - anchor, held.end - anchor)
         let curve = AutomationCurve(kind: kind, automation: clips[i].automation)
         let (before, after) = (curve.value(at: low), curve.value(at: high))

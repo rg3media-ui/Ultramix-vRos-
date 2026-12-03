@@ -31,11 +31,11 @@ final class KnobRecorder {
     private var timer: Timer?
 
     private struct Pass {
-        let kind: AutomationKind
         let function: KnobFunction
-        /// Timeline-beat samples per clip, and the clips in the order the
-        /// pass reached them - a pass that runs on into the next clip on
-        /// its lane goes on there.
+        /// Timeline-beat samples per clip - the knob's own value, 0…127,
+        /// turned into each kind the function writes when the pass is
+        /// written - and the clips in the order the pass reached them: a
+        /// pass that runs on into the next clip on its lane goes on there.
         var samples: [UUID: [AutomationNode]] = [:]
         var clips: [UUID] = []
         /// Each clip's automation as it was before the pass: what the curve
@@ -116,12 +116,12 @@ final class KnobRecorder {
         let document = session.document
         guard let clip = document.clip(atBeat: beat, lane: lane, grids: session.grids) else { return }
         let function = knobs.setup.slots[slot].function
-        var pass = passes[slot] ?? Pass(kind: function.automationKind, function: function, lastMove: Date())
+        var pass = passes[slot] ?? Pass(function: function, lastMove: Date())
         if pass.samples[clip.id] == nil {
             pass.clips.append(clip.id)
             pass.before[clip.id] = clip.automation
         }
-        pass.samples[clip.id, default: []].append(AutomationNode(beat: beat, value: function.automationValue(value)))
+        pass.samples[clip.id, default: []].append(AutomationNode(beat: beat, value: Double(value)))
         passes[slot] = pass
     }
 
@@ -137,15 +137,22 @@ final class KnobRecorder {
         session.perform(undoable: false, quiet: true) { document in
             for (slot, pass) in open {
                 for id in pass.clips {
-                    guard let samples = pass.samples[id], let last = samples.last else { continue }
-                    var back: Double?
-                    if releasing.contains(slot), id == pass.clips.last,
-                       let clip = document.clips.first(where: { $0.id == id }),
-                       let before = pass.before[id] {
-                        let local = last.beat - Double(clip.anchorBeat) + MixDocument.touchReturnBeats
-                        back = AutomationCurve(kind: pass.kind, automation: before).value(at: local)
+                    guard let turned = pass.samples[id], let last = turned.last else { continue }
+                    // The one-knob filter writes both filters; every other
+                    // knob its own kind.
+                    for kind in pass.function.automationKinds {
+                        let samples = turned.map {
+                            AutomationNode(beat: $0.beat, value: pass.function.automationValue(Int($0.value), for: kind))
+                        }
+                        var back: Double?
+                        if releasing.contains(slot), id == pass.clips.last,
+                           let clip = document.clips.first(where: { $0.id == id }),
+                           let before = pass.before[id] {
+                            let local = last.beat - clip.origin + MixDocument.touchReturnBeats
+                            back = AutomationCurve(kind: kind, automation: before).value(at: local)
+                        }
+                        document.writeTouch(clip: id, kind: kind, samples: samples, returnTo: back, grids: grids)
                     }
-                    document.writeTouch(clip: id, kind: pass.kind, samples: samples, returnTo: back, grids: grids)
                 }
             }
         }

@@ -201,10 +201,10 @@ nonisolated extension MixDocument {
         var mixEnd = (last.end / Double(Clip.beatsPerBar) + 1e-9).rounded(.down) * Double(Clip.beatsPerBar)
         if !outgoing.looping, outgoing.trimEnd == 0, let structure = outStructure,
            let outroStart = structure.outroStartBeat, let outroEnd = structure.outroEndBeat,
-           Double(outgoing.anchorBeat + outroEnd) <= last.end + 1e-6,
-           Double(outgoing.anchorBeat + outroStart) > last.shape.start {
+           outgoing.origin + Double(outroEnd) <= last.end + 1e-6,
+           outgoing.origin + Double(outroStart) > last.shape.start {
             outro = structure.outroBeats
-            mixEnd = Double(outgoing.anchorBeat + outroEnd)
+            mixEnd = outgoing.origin + Double(outroEnd)
         }
         let plan = SmartMix.plan(house: house, outBPM: outgoing.targetBPM ?? outGrid.bpm, inBPM: grid.bpm,
                                  outKey: keys(outgoing.trackID), inKey: keys(trackID),
